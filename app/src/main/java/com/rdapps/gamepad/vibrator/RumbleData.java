@@ -28,7 +28,12 @@ public class RumbleData {
         return Math.max(1, Math.round(amplitude * 255));
     }
 
+    public int getLeftAmplitude() { return Math.round(decodeChannelAmplitude(rumbleData, 0) * 255); }
+
+    public int getRightAmplitude() { return Math.round(decodeChannelAmplitude(rumbleData, 4) * 255); }
+
     private static float decodeChannelAmplitude(byte[] data, int offset) {
+        if (data == null || data.length < offset + 4) return 0f;
         int lfAmpByte = data[offset + 3] & 0xFF;
         int idx = (lfAmpByte - 0x40) * 2;
         if (idx <= 0) {

@@ -28,7 +28,7 @@ import com.rdapps.gamepad.sensor.AccelerometerEvent;
 import com.rdapps.gamepad.sensor.GyroscopeEvent;
 import com.rdapps.gamepad.util.BluetoothCompanion;
 import com.rdapps.gamepad.util.ByteUtils;
-import com.rdapps.gamepad.util.ThreadUtil;
+
 import com.rdapps.gamepad.vibrator.RumbleData;
 import java.util.Objects;
 import java.util.Queue;
@@ -52,8 +52,46 @@ public class JoyController extends AbstractDevice {
     private final ControllerMemory controllerMemory;
 
     //Button State
-    @Getter
     private final ButtonState buttonState;
+    private volatile ButtonState ds4State;
+    private volatile int ds4PacketRate=60;
+    public void setDs4PacketRate(int rate) {
+        ds4PacketRate=Math.max(15,Math.min(60,rate));
+        android.util.Log.i("JCD-NativeDs4","Full report rate="+ds4PacketRate);
+    }
+    private volatile com.rdapps.gamepad.ds4.Ds4Report ds4Report;
+    public ButtonState getButtonState() { ButtonState snapshot = ds4State; return snapshot != null ? snapshot : buttonState; }
+    public com.rdapps.gamepad.ds4.Ds4Report getDs4Report() { return ds4Report; }
+    public boolean isDs4Mode() { return ds4State != null; }
+
+    public void setDs4Mode(boolean enabled) {
+        ds4State = enabled ? new ButtonState(controllerType) : null;
+        ds4Report = enabled ? com.rdapps.gamepad.ds4.Ds4Report.neutral() : null;
+        accelerometerEvents.clear();
+        gyroscopeEvents.clear();
+    }
+
+    public void applyDs4(com.rdapps.gamepad.ds4.Ds4Report report, boolean swap) {
+        if (!isDs4Mode()) return;
+        ButtonState next = com.rdapps.gamepad.ds4.Ds4NintendoMapping.map(controllerType, report, swap);
+        com.rdapps.gamepad.ds4.Ds4Report previous=ds4Report;
+        ds4Report = report;
+        ds4State = next;
+        if (report.battery >= 0) {
+            state.setBatteryLevel(report.battery / 100f);
+            state.setCharging(report.charging);
+        }
+        // Android host can consume the conventional HID report before the Nintendo handshake
+        // or after explicit 0x3f mode. Don't poll/send it in full Nintendo mode.
+        if (state.getInputReportMode()==com.rdapps.gamepad.report.InputReportMode.SIMPLE_HID
+                && isConnected() && previous!=null
+                && (previous.buttons!=report.buttons || previous.hat!=report.hat
+                    || previous.lx!=report.lx || previous.ly!=report.ly
+                    || previous.rx!=report.rx || previous.ry!=report.ry
+                    || previous.l2!=report.l2 || previous.r2!=report.r2)) {
+            inputHandler.sendSimpleHidReport();
+        }
+    }
 
     //Amiibo
     @Getter
@@ -149,7 +187,7 @@ public class JoyController extends AbstractDevice {
     }
 
     public int getButton(ButtonEnum button) {
-        return this.buttonState.getButton(button);
+        return getButtonState().getButton(button);
     }
 
     public void setAxis(AxisEnum axis, int value) {
@@ -157,7 +195,7 @@ public class JoyController extends AbstractDevice {
     }
 
     public int getAxis(AxisEnum axis) {
-        return this.buttonState.getAxis(axis);
+        return getButtonState().getAxis(axis);
     }
 
     public void setAmiiboBytes(byte[] bytes) {
@@ -189,32 +227,38 @@ public class JoyController extends AbstractDevice {
         }
     }
 
+    private volatile long fullModeGeneration;
+
     public synchronized void startFullReportMode() {
         stopFullReportMode();
         isInFullMode.set(true);
+        final long generation=++fullModeGeneration;
         executorService.execute(() -> {
-            do {
+            while (isInFullMode.get() && fullModeGeneration==generation) {
                 long startTime = System.nanoTime();
                 boolean result = inputHandler.sendFullReport();
-                log(TAG, "Result: " + result);
-                ControllerType controllerType = getControllerType();
-                long delay = getDelay();
-                long endTime = System.nanoTime();
-                long wait = ((startTime + delay) - endTime) / 1000_000L;
-                if (wait > 0) {
-                    ThreadUtil.safeSleep((int) wait);
+                if (!simulatorTrace && !isDs4Mode()) log(TAG, "Result: " + result);
+                long deadline = startTime + getDelay();
+                // Preserve sub-millisecond timing (16.666 ms at 60 Hz), and
+                // avoid catch-up bursts if Bluetooth or Android stalls.
+                while (isInFullMode.get() && fullModeGeneration == generation) {
+                    long remaining = deadline - System.nanoTime();
+                    if (remaining <= 0) break;
+                    java.util.concurrent.locks.LockSupport.parkNanos(remaining);
+                    if (Thread.currentThread().isInterrupted()) return;
                 }
-            } while (isInFullMode.get());
+            }
         });
     }
 
     private long getDelay() {
-        long delay = 1_000_000_000 / controllerConfig.getPacketRate();
-        JoyConLog.log(TAG, "Delay: " + delay);
+        long delay = 1_000_000_000L / (isDs4Mode() ? ds4PacketRate : Math.max(1,controllerConfig.getPacketRate()));
+        if (!simulatorTrace && !isDs4Mode()) JoyConLog.log(TAG, "Delay: " + delay);
         return delay;
     }
 
     public synchronized void stopFullReportMode() {
+        fullModeGeneration++;
         isInFullMode.set(false);
         if (Objects.nonNull(scheduledFuture) && !scheduledFuture.isCancelled()) {
             scheduledFuture.cancel(false);
@@ -222,8 +266,8 @@ public class JoyController extends AbstractDevice {
     }
 
     public void setPlayerLights(byte lightsByte) {
-        byte playerLights = lightsByte;
-        state.setPlayerLights(playerLights);
+        int playerLights = lightsByte & 0xFF;
+        state.setPlayerLights(lightsByte);
         if (Objects.nonNull(listener)) {
             LedState[] leds = new LedState[]{
                     LedState.OFF,
@@ -238,7 +282,7 @@ public class JoyController extends AbstractDevice {
                     leds[i % 4] = (i / 4 == 0) ? LedState.ON : LedState.BLINK;
                 }
                 i++;
-                playerLights = (byte) (playerLights >>> 1);
+                playerLights >>>= 1;
             }
 
             listener.setPlayerLights(leds[0], leds[1], leds[2], leds[3]);
@@ -254,13 +298,14 @@ public class JoyController extends AbstractDevice {
 
     public void setVibrationEnabled(boolean enabled) {
         state.setVibrationEnabled(enabled);
+        if (!enabled && listener != null) listener.rumble(0, 0);
     }
 
     public void rumble(RumbleData rumbleData) {
         if (!state.isVibrationEnabled() || listener == null) {
             return;
         }
-        listener.rumble(rumbleData.getAndroidAmplitude());
+        listener.rumble(rumbleData.getLeftAmplitude(), rumbleData.getRightAmplitude());
     }
 
     @Override
@@ -302,7 +347,7 @@ public class JoyController extends AbstractDevice {
 
     @Override
     public void onSensorChanged(SensorEvent event) {
-        if (Objects.nonNull(event) && Objects.nonNull(event.sensor)) {
+        if (!isDs4Mode() && Objects.nonNull(event) && Objects.nonNull(event.sensor)) {
             if (event.sensor.getType() == Sensor.TYPE_ACCELEROMETER && isAccelerometerEnabled()) {
                 accelerometerEvents.add(AccelerometerEvent.createFromSensorEvent(event));
             } else if (event.sensor.getType() == Sensor.TYPE_GYROSCOPE && isGyroscopeEnabled()) {
@@ -337,19 +382,46 @@ public class JoyController extends AbstractDevice {
         return TimeUnit.NANOSECONDS.toMillis(now - lastLinkModeChangeAtNanos) < LINK_MODE_QUIET_MS;
     }
 
+    private volatile boolean simulatorTrace;
+    private long simulatorLastTrace;
+    private byte[] simulatorLastInput;
+    public void setSimulatorTrace(boolean enabled) { simulatorTrace = enabled; }
+
     public boolean sendReport(InputReport report) {
         if (isLinkModeUnsettled()) {
             log(TAG, "Skipping report, link mode unsettled: " + report.getReportId());
             return false;
         }
-        if (ByteUtils.asList(BuildConfig.DEBUG_INPUT).contains(report.getReportId())) {
+        if ((!(simulatorTrace || isDs4Mode()) || (report.getReportId() & 255) != 0x30)
+                && ByteUtils.asList(BuildConfig.DEBUG_INPUT).contains(report.getReportId())) {
             log(TAG, report.toString());
         }
         BluetoothHidDevice proxy = getProxy();
         BluetoothDevice remoteDevice = getRemoteDevice();
         if (Objects.nonNull(proxy) && Objects.nonNull(remoteDevice)) {
             try {
-                return proxy.sendReport(remoteDevice, report.getReportId(), report.build());
+                byte[] payload = report.build();
+                boolean accepted = proxy.sendReport(remoteDevice, report.getReportId(), payload);
+                if (simulatorTrace) {
+                    int id = report.getReportId() & 255;
+                    long now = android.os.SystemClock.elapsedRealtime();
+                    byte[] input = id == 0x30 && payload.length >= 11
+                            ? java.util.Arrays.copyOfRange(payload, 2, 11) : null;
+                    boolean changed = input != null && !java.util.Arrays.equals(input, simulatorLastInput);
+                    boolean buttonsChanged = input != null && (simulatorLastInput == null
+                            || input[0]!=simulatorLastInput[0] || input[1]!=simulatorLastInput[1]
+                            || input[2]!=simulatorLastInput[2]);
+                    if (id == 0x21 || now - simulatorLastTrace >= 1000
+                            || buttonsChanged || (changed && now - simulatorLastTrace >= 200)) {
+                        if (id != 0x21) {
+                            simulatorLastTrace = now;
+                            simulatorLastInput = input;
+                        }
+                        android.util.Log.i("JCD-SwitchSim", String.format(java.util.Locale.ROOT,
+                                "TX id=%02X accepted=%s data=%s", id, accepted, Hex.bytesToStringUppercase(payload)));
+                    }
+                }
+                return accepted;
             } catch (SecurityException ex) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     missingPermission(context, Manifest.permission.BLUETOOTH_CONNECT);

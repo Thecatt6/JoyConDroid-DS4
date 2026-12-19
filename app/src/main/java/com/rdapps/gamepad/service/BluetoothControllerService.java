@@ -86,6 +86,115 @@ public class BluetoothControllerService extends Service implements BluetoothProf
 
     private final Object registerLock = new Object();
 
+    private volatile String ds4Address;
+    // Explicit, session-only lab receiver. Never persist or spoof its identity.
+    private volatile BluetoothDevice simulatorReceiver;
+    private volatile boolean ds4Swap;
+    private volatile boolean ds4NativeActive;
+    public void setDs4PacketRate(int rate) {
+        if(switchController!=null && switchController.isDs4Mode()) switchController.setDs4PacketRate(rate);
+    }
+    private long ds4Accepted, ds4Dropped, ds4LastInputLog;
+    private int ds4LastButtons=-1;
+    private boolean ds4LastAccepted;
+    private volatile String ds4Status = "DS4: waiting for HID registration";
+
+    private boolean isDs4Source(BluetoothDevice device) {
+        return device != null && ds4Address != null && ds4Address.equalsIgnoreCase(device.getAddress());
+    }
+
+    private boolean isNintendoReceiver(BluetoothDevice device) {
+        if (device == null || isDs4Source(device)) return false;
+        BluetoothDevice test = simulatorReceiver;
+        if (test != null) return test.equals(device);
+        try { return NINTENDO_SWITCH.equalsIgnoreCase(device.getName()); }
+        catch (SecurityException e) { log(TAG, "Cannot identify receiver", e); return false; }
+    }
+
+    public void selectSimulatorReceiver(BluetoothDevice device) {
+        if (ds4Address == null || device == null || isDs4Source(device)) return;
+        if (deviceConnected && !device.equals(simulatorReceiver)) {
+            updateDs4Status("Stop the current connection before choosing a simulator");
+            return;
+        }
+        if (device.getBondState() != BluetoothDevice.BOND_BONDED) return;
+        simulatorReceiver = device;
+        if (switchController != null) switchController.setSimulatorTrace(true);
+        android.util.Log.i("JCD-SwitchSim", "Simulator selected (session only): " + device.getAddress());
+        if (appRegistered) connect(device);
+    }
+
+    private boolean ignoreHidCallback(BluetoothDevice device) {
+        return isDs4Source(device) || (simulatorReceiver != null && !simulatorReceiver.equals(device));
+    }
+
+    private void updateDs4Status(String status) {
+        ds4Status = status;
+        ControllerActivity activity = controllerActivity;
+        if (activity != null) activity.showDs4Status(status);
+    }
+
+    private synchronized void closeDs4() {
+        ds4NativeActive = false;
+        if(controllerActivity!=null) controllerActivity.ds4Rumble(0,0);
+        if (switchController != null && switchController.isDs4Mode()) {
+            switchController.applyDs4(com.rdapps.gamepad.ds4.Ds4Report.neutral(), ds4Swap);
+        }
+    }
+
+    public synchronized void stopDs4() {
+        closeDs4();
+        updateDs4Status("DS4: stopped");
+    }
+
+    public synchronized void reconnectDs4() {
+        closeDs4();
+        startDs4();
+    }
+
+    private synchronized void startDs4() {
+        if (ds4Address == null || !appRegistered || bluetoothHidDevice == null ||
+                switchController == null || !switchController.isDs4Mode() || state == State.DESTROYING) {
+            android.util.Log.i("JCD-NativeDs4", "Cannot start: source="+(ds4Address!=null)
+                    +" registered="+appRegistered+" proxy="+(bluetoothHidDevice!=null)
+                    +" mode="+(switchController!=null && switchController.isDs4Mode())+" state="+state);
+            return;
+        }
+        try {
+            BluetoothDevice source = bluetoothAdapter.getRemoteDevice(ds4Address);
+            if (source.getBondState() != BluetoothDevice.BOND_BONDED) {
+                updateDs4Status("DS4: pair the controller in Settings");
+                return;
+            }
+            ds4NativeActive = true;
+            android.util.Log.i("JCD-NativeDs4", "Service input enabled");
+            updateDs4Status("DS4: Android input active — connect with PS / Bluetooth settings");
+        } catch (Exception e) {
+            updateDs4Status("DS4: " + e);
+        }
+    }
+
+    public synchronized void submitNativeDs4(com.rdapps.gamepad.ds4.Ds4Report report) {
+        boolean mode = switchController != null && switchController.isDs4Mode();
+        boolean accepted = ds4NativeActive && appRegistered && mode;
+        if (accepted) {
+            switchController.applyDs4(report, ds4Swap);
+            ds4Accepted++;
+        } else ds4Dropped++;
+        long now=android.os.SystemClock.elapsedRealtime();
+        if (ds4LastInputLog==0 || now-ds4LastInputLog>=5000
+                || accepted!=ds4LastAccepted) {
+            ds4LastInputLog=now;
+            ds4LastAccepted=accepted;
+            ds4LastButtons=report.buttons;
+            android.util.Log.i("JCD-NativeDs4", "Service "+(accepted?"APPLIED":"DROPPED")
+                    +" accepted="+ds4Accepted+" dropped="+ds4Dropped+" active="+ds4NativeActive
+                    +" registered="+appRegistered+" mode="+mode
+                    +" buttons=0x"+Integer.toHexString(report.buttons)+" hat="+report.hat
+                    +" sticks="+report.lx+","+report.ly+","+report.rx+","+report.ry);
+        }
+    }
+
     private BluetoothAdapter bluetoothAdapter;
     private BluetoothHidDevice bluetoothHidDevice;
     private ExecutorService bluetoothHidExecutor;
@@ -93,15 +202,15 @@ public class BluetoothControllerService extends Service implements BluetoothProf
     private ScheduledExecutorService timeoutScheduler;
     private ScheduledFuture<?> hidFuture;
 
-    State state;
-    boolean appRegistered;
+    volatile State state;
+    volatile boolean appRegistered;
     boolean serviceConnected;
     boolean deviceConnected;
     int registrationRetryCounter;
     ControllerType controllerType;
 
-    ControllerActivity controllerActivity;
-    JoyController switchController;
+    volatile ControllerActivity controllerActivity;
+    volatile JoyController switchController;
 
 
     private Optional<BluetoothDevice> getConnectedNintendoSwitch() {
@@ -217,6 +326,7 @@ public class BluetoothControllerService extends Service implements BluetoothProf
         this.controllerActivity = controllerActivity;
 
         if (controllerActivity != null) {
+            if (ds4Address != null) controllerActivity.showDs4Status(ds4Status);
             if (state == State.DISCOVERY) {
                 controllerActivity.startHidDeviceDiscovery();
             }
@@ -265,7 +375,7 @@ public class BluetoothControllerService extends Service implements BluetoothProf
     }
 
     private void applyBatteryState(Intent intent) {
-        if (Objects.isNull(switchController)) {
+        if (Objects.isNull(switchController) || switchController.isDs4Mode()) {
             return;
         }
         int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
@@ -387,10 +497,18 @@ public class BluetoothControllerService extends Service implements BluetoothProf
             }
         }
 
+        String requestedDs4 = intent == null ? ds4Address : intent.getStringExtra(ControllerActivity.DS4_ADDRESS);
+        boolean requestedSwap = intent == null ? ds4Swap : intent.getBooleanExtra(ControllerActivity.DS4_SWAP, false);
         if (Objects.nonNull(switchController) && deviceConnected && type != null
-                && controllerType == type) {
+                && controllerType == type && Objects.equals(requestedDs4, ds4Address)
+                && requestedSwap == ds4Swap) {
             return START_STICKY;
         }
+        closeDs4();
+        simulatorReceiver = null;
+        ds4Address = requestedDs4;
+        ds4Swap = requestedSwap;
+        ds4Status = "DS4: waiting for HID registration";
 
         controllerType = type;
 
@@ -414,6 +532,7 @@ public class BluetoothControllerService extends Service implements BluetoothProf
                     .setType(controllerType)
                     .setListener(this)
                     .build();
+            switchController.setDs4Mode(ds4Address != null && controllerType == PRO_CONTROLLER);
 
             if (Objects.nonNull(bluetoothHidDevice)) {
                 if (!appRegistered) {
@@ -499,6 +618,7 @@ public class BluetoothControllerService extends Service implements BluetoothProf
     @Override
     public void onDestroy() {
         state = State.DESTROYING;
+        closeDs4();
 
         if (Objects.nonNull(batteryReceiver)) {
             unregisterReceiver(batteryReceiver);
@@ -535,6 +655,7 @@ public class BluetoothControllerService extends Service implements BluetoothProf
     }
 
     public void connect(BluetoothDevice device) {
+        if (!isNintendoReceiver(device)) return;
         if (Objects.nonNull(bluetoothHidDevice)) {
             try {
                 if (device.getBondState() == BluetoothDevice.BOND_BONDED) {
@@ -561,6 +682,7 @@ public class BluetoothControllerService extends Service implements BluetoothProf
     }
 
     private void connectHidDevice(BluetoothDevice device) {
+        if (!isNintendoReceiver(device) || !appRegistered || bluetoothHidDevice == null) return;
         if (deviceConnected) {
             log(TAG, "connectHidDevice: already connected, skipping");
             return;
@@ -609,6 +731,8 @@ public class BluetoothControllerService extends Service implements BluetoothProf
     public void onServiceDisconnected(int profile) {
         log(TAG, "Disconnected Profile: " + profile);
         serviceConnected = false;
+        appRegistered = false;
+        closeDs4();
     }
 
     private class Callback extends BluetoothHidDevice.Callback {
@@ -632,18 +756,22 @@ public class BluetoothControllerService extends Service implements BluetoothProf
             log(TAG, "onAppStatusChanged: device=" + pluggedDevice + " state=" + state);
             appRegistered = registered;
             if (registered) {
+                startDs4();
                 setBluetoothAdapterName(switchController.getBtName());
                 try {
-                    if (pluggedDevice == null
+                    if (simulatorReceiver != null) {
+                        switchController.setSimulatorTrace(true);
+                        connect(simulatorReceiver);
+                        return;
+                    }
+                    if (!isNintendoReceiver(pluggedDevice)
                             || pluggedDevice.getBondState() == BluetoothDevice.BOND_NONE) {
                         state = State.DISCOVERY;
                         if (controllerActivity != null) {
                             controllerActivity.startHidDeviceDiscovery();
                         }
                     } else {
-                        if (NINTENDO_SWITCH.equalsIgnoreCase(pluggedDevice.getName())) {
-                            connect(pluggedDevice);
-                        }
+                        connect(pluggedDevice);
                     }
                 } catch (SecurityException ex) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -653,26 +781,21 @@ public class BluetoothControllerService extends Service implements BluetoothProf
                     }
                 }
             } else if (state == State.STARTING) {
+                closeDs4();
                 registerApp();
             } else if (state == State.DESTROYING) {
+                closeDs4();
                 bluetoothHidExecutor.shutdown();
+            } else {
+                closeDs4();
             }
         }
 
         public void onConnectionStateChanged(BluetoothDevice device, int state) {
+            if (isDs4Source(device)) return;
             log(TAG, "onConnectionStateChanged: device=" + device + " state=" + state);
-            try {
-                if (!NINTENDO_SWITCH.equalsIgnoreCase(device.getName())) {
-                    return;
-                }
-            } catch (SecurityException ex) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    missingPermission(getApplicationContext(),
-                            Manifest.permission.BLUETOOTH_CONNECT);
-                    log(TAG, "Missing permission", ex);
-                }
-                return;
-            }
+            if (!isNintendoReceiver(device)) return;
+            if (simulatorReceiver != null) android.util.Log.i("JCD-SwitchSim", "HID state=" + state);
 
             if (BluetoothAdapter.STATE_CONNECTED == state) {
                 deviceConnected = true;
@@ -682,13 +805,18 @@ public class BluetoothControllerService extends Service implements BluetoothProf
             } else if (BluetoothAdapter.STATE_DISCONNECTED == state) {
                 deviceConnected = false;
                 BluetoothControllerService.this.state = State.DISCONNECTED;
-                unpairDevice(device);
+                if (simulatorReceiver == null) unpairDevice(device);
+                else {
+                    switchController.stopFullReportMode();
+                    switchController.getState().setInputReportMode(com.rdapps.gamepad.report.InputReportMode.SIMPLE_HID);
+                }
                 deviceUnplugged(device);
                 mainHandler.post(() -> deviceDisconnected(getApplicationContext()));
             }
         }
 
         public void onGetReport(BluetoothDevice device, byte type, byte id, int bufferSize) {
+            if (ignoreHidCallback(device)) return;
             log(
                     TAG,
                     "onGetReport: device="
@@ -706,6 +834,7 @@ public class BluetoothControllerService extends Service implements BluetoothProf
         }
 
         public void onSetReport(BluetoothDevice device, byte type, byte id, byte[] data) {
+            if (ignoreHidCallback(device)) return;
             log(TAG, "onSetReport: device=" + switchController + " type=" + type + " id=" + id);
             if (!switchController.isConnected()) {
                 switchController.setRemoteDevice(device);
@@ -714,6 +843,7 @@ public class BluetoothControllerService extends Service implements BluetoothProf
         }
 
         public void onSetProtocol(BluetoothDevice device, byte protocol) {
+            if (ignoreHidCallback(device)) return;
             log(TAG, "onSetProtocol: device=" + switchController + " protocol=" + protocol);
             if (!switchController.isConnected()) {
                 switchController.setRemoteDevice(device);
@@ -722,6 +852,9 @@ public class BluetoothControllerService extends Service implements BluetoothProf
         }
 
         public void onInterruptData(BluetoothDevice device, byte reportId, byte[] data) {
+            if (ignoreHidCallback(device)) return;
+            if (simulatorReceiver != null) android.util.Log.i("JCD-SwitchSim", String.format(java.util.Locale.ROOT,
+                    "RX id=%02X data=%s", reportId & 255, com.google.android.gms.common.util.Hex.bytesToStringUppercase(data)));
             if (!switchController.isConnected()) {
                 switchController.setRemoteDevice(device);
             }
@@ -729,6 +862,7 @@ public class BluetoothControllerService extends Service implements BluetoothProf
         }
 
         public void onVirtualCableUnplug(BluetoothDevice device) {
+            if (ignoreHidCallback(device)) return;
             log(TAG, "onVirtualCableUnplug: device=" + device);
             deviceConnected = false;
             BluetoothControllerService.this.state = State.DISCONNECTED;
@@ -755,13 +889,22 @@ public class BluetoothControllerService extends Service implements BluetoothProf
 
     @Override
     public void setPlayerLights(LedState led1, LedState led2, LedState led3, LedState led4) {
-        controllerActivity.setPlayerLights(led1, led2, led3, led4);
+        if (controllerActivity != null) {
+            controllerActivity.setPlayerLights(led1, led2, led3, led4);
+            if(ds4Address!=null && ds4NativeActive) controllerActivity.ds4PlayerLights(led1,led2,led3,led4);
+        }
     }
 
     @Override
     public void rumble(int androidAmplitude) {
-        if (Objects.nonNull(controllerActivity)) {
-            controllerActivity.rumble(androidAmplitude);
+        rumble(androidAmplitude, androidAmplitude);
+    }
+
+    @Override
+    public void rumble(int left, int right) {
+        if (controllerActivity != null) {
+            if(ds4Address==null) controllerActivity.rumble(Math.max(left,right));
+            else if(ds4NativeActive) controllerActivity.ds4Rumble(left,right);
         }
     }
 }

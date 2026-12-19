@@ -131,6 +131,25 @@ public class InputReport {
             ControllerType controllerType,
             ButtonState buttonState
     ) {
+        if (controllerType == PRO_CONTROLLER) {
+            com.rdapps.gamepad.button.ButtonEnum[] simpleButtons = {
+                    B,A,Y,X,L,R,null,null,MINUS,PLUS,LEFT_STICK_BUTTON,RIGHT_STICK_BUTTON,HOME,CAPTURE,ZL,ZR
+            };
+            Arrays.fill(buffer,(byte)0);
+            for(int i=0;i<simpleButtons.length;i++) if(simpleButtons[i]!=null
+                    && buttonState.getButton(simpleButtons[i])!=0) buffer[i/8]|=(byte)(1<<(i%8));
+            int x=(buttonState.getButton(RIGHT)!=0?1:0)-(buttonState.getButton(LEFT)!=0?1:0);
+            int y=(buttonState.getButton(DOWN)!=0?1:0)-(buttonState.getButton(UP)!=0?1:0);
+            buffer[2]=(byte)(y<0?(x<0?7:x>0?1:0):y>0?(x<0?5:x>0?3:4):x<0?6:x>0?2:8);
+            int[] axes={buttonState.getAxis(LEFT_STICK_X),-buttonState.getAxis(LEFT_STICK_Y),
+                    buttonState.getAxis(RIGHT_STICK_X),-buttonState.getAxis(RIGHT_STICK_Y)};
+            for(int i=0;i<4;i++) {
+                int value=Math.round((Math.max(-100,Math.min(100,axes[i]))+100)*65535f/200);
+                buffer[3+i*2]=(byte)value;
+                buffer[4+i*2]=(byte)(value>>>8);
+            }
+            return;
+        }
         int[] buttonsArr = new int[16];
         //TODO: FIX THIS FOR PRO_CONTROLER TO INCLUDE R ZR
         if (controllerType == LEFT_JOYCON || controllerType == PRO_CONTROLLER) {
@@ -382,6 +401,19 @@ public class InputReport {
             gyrs[5] = (gyrEvents[end].values[2] + gyrEvents[start].values[2]) / 2;
         }
 
+        com.rdapps.gamepad.ds4.Ds4Report ds4 = controller.getDs4Report();
+        if (ds4 != null) {
+            if(state.getSensorMode()==JoyControllerState.SensorMode.INACTIVE) {
+                Arrays.fill(buffer,12,48,(byte)0);
+                return;
+            }
+            Arrays.fill(accs, 0);
+            Arrays.fill(gyrs, 0);
+            for (int i = 0; i < 3; i++) {
+                if (ds4.accel != null) System.arraycopy(ds4.accel, 0, accs, i * 3, 3);
+                if (ds4.gyro != null) System.arraycopy(ds4.gyro, 0, gyrs, i * 3, 3);
+            }
+        }
         //log(TAG, "Gyrs: " + Arrays.toString(gyrs));
 
         double[] accCoeffs = state.getAccCoeffs();

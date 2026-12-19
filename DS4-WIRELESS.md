@@ -1,0 +1,125 @@
+# Experimental native DS4 → JoyConDroid → Switch bridge
+
+## Architecture (2026-12-19)
+
+The old raw L2CAP source transport is retained as historical source/test code,
+but is no longer started by the DS4 option. Pair the DS4 normally in Android
+settings; feed its Android InputDevice events into the existing Nintendo
+Pro Controller state and unchanged Nintendo HID descriptor/report engine.
+
+The A53-specific v4 dynamic RAM-overlay patch allows simultaneous Android
+HID Host and HID Device. The generic HID Probe demonstrated both links and
+successful input delivery to a Galaxy Tab A9+ after refreshing the tablet–phone
+pairing (the old descriptor was cached). This is not a real Switch test.
+
+## Protocol cross-check
+
+- Nintendo uses Bluetooth Classic HID (L2CAP control / interrupt 0x11/0x13).
+  Android BluetoothHidDevice handles the transport; the app passes report
+  IDs separately from the report payload.
+- ControllerType.PRO_CONTROLLER supplies the Nintendo HID descriptor, name,
+  controller type 0x03 and Pro Controller SPI EEPROM resource.
+- InputHandler sends a lightweight 0x3f handshake then periodic 0x30
+  reports (48-byte payload, 12-bit sticks, button bits, battery and IMU fields).
+- OutputHandler consumes 0x01 rumble/subcommand reports and 0x10 rumble-only
+  reports. SubCommand handlers cover device information 0x02, mode 0x03,
+  SPI read 0x10, player lights 0x30, IMU enable 0x40 and vibration 0x48.
+  Subcommand replies use 0x21 (48-byte payload).
+- Companion sets the Bluetooth class of device to allow Switch pairing.
+  The phone's real Bluetooth MAC is still needed in JoyConDroid settings
+  for the Nintendo device-information handshake; this is not a receiver MAC.
+
+Sources:
+- https://github.com/dekuNukem/Nintendo_Switch_Reverse_Engineering/blob/master/bluetooth_hid_notes.md
+- https://github.com/dekuNukem/Nintendo_Switch_Reverse_Engineering/blob/master/bluetooth_hid_subcommands_notes.md
+- https://github.com/TeamJCD/JoyConDroidDocs/blob/main/guides/connecting-to-your-switch.md
+- https://github.com/TeamJCD/JoyConDroidDocs/blob/main/other-guides/joy-con-droid-companion.md
+- https://developer.android.com/reference/android/bluetooth/BluetoothHidDevice
+
+## Build and tests
+
+    ./gradlew :app:assembleDebug -x checkstyle
+    bash tools/ds4-smoke-test.sh
+
+The smoke script checks raw fixtures (historical), native button/axis/neutral
+fixtures, and the actual compiled Nintendo 0x30 encoder when app classes exist.
+It does not emulate a full Switch negotiation or test real Bluetooth.
+
+## Device test
+
+1. Keep Companion and the verified v4 dynamic RAM overlay active on the tested
+   A536BXXSPGZK2 firmware. Do not run HID Probe and JoyConDroid at the same time.
+2. Pair DS4 in phone settings, keep it connected. In JoyConDroid choose
+   Pro Controller / DualShock 4 wireless (native HID, v4 experimental),
+   select the bonded DS4 and the desired mapping.
+3. Save the phone MAC, not the tablet or controller MAC, in JoyConDroid.
+4. When a Switch is available, open Change Grip/Order and follow the original
+   JoyConDroid pairing flow. V4 routes unsolicited incoming HID based on
+   the native HIDD peer record; its first-pairing lifecycle is still unverified.
+   The service requests outgoing HID on a Nintendo Switch bond / known peer.
+5. Keep the Activity visible; move both sticks, press and release buttons,
+   check D-pad, triggers and disconnect/reconnect. Logs:
+   adb logcat -s JCD-NativeDs4 BluetoothControllerService
+
+## Remaining limitations
+
+- No actual Switch handshake tested; the v4 dynamic overlay is firmware-specific,
+  temporary, and must be applied again after reboot. Initial inbound connection
+  before the HIDD peer has been selected may still require an additional fix.
+- Native input mode uses Sony InputDevice identification; Android does not
+  publicly associate every InputDevice with the Bluetooth MAC. Test one DS4 at
+  a time. Foreground only; reset on focus loss, background and source removal.
+- Native input covers buttons, D-pad and sticks/triggers. API 31+ device
+  peripherals now request DS4 vibration, RGB lights, battery and input-device
+  accelerometer/gyro (no phone sensor/vibrator fallback). Actual availability
+  depends on Samsung's InputDevice implementation. IMU uses the latest sample
+  repeated three times in standard mode, not motion-fidelity-equivalent to a
+  real Pro Controller; quaternion mode and physical axis calibration remain
+  unverified. RGB maps Nintendo player light to a color, not a Nintendo RGB
+  command. Motor order is best-effort; rumble is an amplitude approximation.
+  Touchpad events reaching the foreground activity are consumed, but the
+  system cursor/global actions cannot be fully suppressed by this bridge.
+- Reacquire input automatically on Android device addition. Up to three
+  optional HID Host reconnect requests use the selected bonded address if
+  the hidden method is accessible; no pairing reset, security-policy change
+  or raw socket. If denied, use PS / Bluetooth settings.
+- Full reports default to 60/s for DS4 only, with nanosecond pacing and no catch-up bursts; select 15/30/60 per session from
+  DS4 feedback / report rate. Physical latency/radio throughput unverified.
+  0x3f now has Pro buttons, hat and four real 16-bit axes; mode switches
+  stop/start full streaming and simple state changes are forwarded.
+- Existing upstream pairing / short-report behaviour is not comprehensively
+  verified. The tablet is not a Nintendo protocol simulator.
+
+## Simulator mode (2026-12-19)
+
+The DS4 controller screen now has a session-only "Switch simulator (test
+receiver)" button. It explicitly allows a bonded tablet or Linux PC instead
+of the Nintendo Switch name filter and enables tagged RX / TX trace logs.
+On simulator disconnect the service does not delete the bond. Leave this
+mode by closing the JoyConDroid service before the actual Switch test.
+See `simulator/README.md` for the APK, trace verifier and hardware
+limitations. The simulator does not replace a real first-pairing test.
+
+## Peripheral and tablet receiver tests
+
+Install the JoyConDroid debug APK and Switch-HID-Simulator-0.2.apk. Keep
+the existing v4 overlay. On A53 choose the DS4 and the bonded tablet,
+keep the Activity focused, and use the feedback menu for local rumble/RGB.
+Monitor JCD-DS4-IO, JCD-NativeDs4 and JCD-SwitchSim. On tablet use report mode
+0x3f to test normal Android gamepad input, then 0x30 to test Nintendo mode.
+In full mode the descriptor labels 0x30 as vendor data; Android may not
+deliver ordinary KeyEvent/MotionEvent. Enable IMU, select player light 2,
+and request brief rumble in the simulator. Earlier v4 prototype hardware test passed with the tablet (see README). Retest the alpha candidate.
+For proof from the receiving tablet see simulator/README.md.
+
+## Alpha candidate follow-up
+
+Use "Calibrate stationary gyroscope" from the feedback menu, with the
+controller resting motionless for three seconds. The estimator rejects
+large/variable angular velocities and insufficient samples; it only
+subtracts stationary bias and clears on focus loss/disconnection.
+It does not calibrate accelerometer orientation or gain. Test after
+updating; new rate and calibration not yet physically verified.
+
+The optional local module generator is documented in a53-patch/README.md.
+No vendor firmware or personal captures are included in this repository.

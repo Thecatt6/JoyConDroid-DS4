@@ -8,4 +8,5 @@ public interface JoyControllerListener {
     void setPlayerLights(LedState led1, LedState led2, LedState led3, LedState led4);
 
     void rumble(int androidAmplitude);
+    default void rumble(int left, int right) { rumble(Math.max(left, right)); }
 }

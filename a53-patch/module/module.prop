@@ -1,0 +1,6 @@
+id=jcd_ds4_dual_role_a53
+name=JoyConDroid DS4 dual role (A53 experimental)
+version=0.1.0-alpha
+versionCode=1
+author=Thecatt6
+description=Local v4 RAM overlay helper; requires JoyConDroid Companion 1.2.1 and exact A536BXXSPGZK2 firmware. Disable and reboot to roll back.

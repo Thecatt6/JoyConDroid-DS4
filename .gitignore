@@ -8,3 +8,18 @@
 .idea/*
 .idea/
 *.jks
+
+# Local DS4 development outputs and potentially sensitive diagnostics
+*.apk
+*.keystore
+*.so
+*.zip
+*.log
+*.pcap
+*.pcapng
+*.btsnoop
+switch-sim-a53.txt
+tablet-switch*
+__pycache__/
+a53-patch/out/
+simulator/build/

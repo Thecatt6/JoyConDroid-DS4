@@ -19,7 +19,7 @@ class EnableVibrationHandler implements SubCommandHandler {
         InputReport subCommandReply = new InputReport(SUBCOMMAND_REPLY_REPORT);
         subCommandReply.fillAckByte(ACK);
         subCommandReply.fillSubCommand(outputReport.getSubCommandId());
-        byte enabled = outputReport.getData()[0];
+        byte enabled = outputReport.getData().length > 10 ? outputReport.getData()[10] : 0;
         joyController.setVibrationEnabled(enabled > 0);
         return subCommandReply;
     }

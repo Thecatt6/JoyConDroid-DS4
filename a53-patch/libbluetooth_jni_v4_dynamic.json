@@ -1,0 +1,7 @@
+{
+  "version": 4,
+  "fingerprint": "samsung/a53xnaeea/a53x:16/BP2A.250605.031.A3/A536BXXSPGZK2:user/release-keys",
+  "original_sha256": "ca61f2dc3d3071a34ed2375cf19a1ba53a48dc67594c090f6dec05e354766100",
+  "patched_sha256": "80b2fdb68cb8729780780cb39db11588013609fa9144ed66da45d3cc851dd491",
+  "receiver": "dynamic"
+}

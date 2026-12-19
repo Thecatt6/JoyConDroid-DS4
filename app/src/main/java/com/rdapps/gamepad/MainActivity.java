@@ -271,10 +271,45 @@ public class MainActivity extends AppCompatActivity {
     }
 
     public void showProController(View v) {
-        showController(ControllerType.PRO_CONTROLLER);
+        new AlertDialog.Builder(this).setTitle("Pro Controller")
+                .setItems(new String[]{"Touch / controller Android", "DualShock 4 wireless (native HID, v4 experimental)"},
+                        (dialog, item) -> {
+                            if (item == 0) showController(ControllerType.PRO_CONTROLLER);
+                            else chooseDs4();
+                        }).show();
+    }
+
+    private void chooseDs4() {
+        try {
+            BluetoothAdapter adapter = getSystemService(BluetoothManager.class).getAdapter();
+            if (adapter == null || !adapter.isEnabled()) {
+                Toast.makeText(this, "Enable Bluetooth first", Toast.LENGTH_LONG).show();
+                return;
+            }
+            List<android.bluetooth.BluetoothDevice> devices = new ArrayList<>(adapter.getBondedDevices());
+            if (devices.isEmpty()) {
+                Toast.makeText(this, "Pair the DS4 in Android settings first", Toast.LENGTH_LONG).show();
+                return;
+            }
+            String[] labels = devices.stream().map(d -> d.getName() + " (" + d.getAddress() + ")")
+                    .toArray(String[]::new);
+            new AlertDialog.Builder(this).setTitle("Select the paired DualShock 4")
+                    .setItems(labels, (dialog, item) ->
+                            new AlertDialog.Builder(this).setTitle("Button mapping")
+                                    .setItems(new String[]{"Nintendo physical positions", "Swap A/B and X/Y"},
+                                            (d, mode) -> showController(ControllerType.PRO_CONTROLLER,
+                                                    devices.get(item).getAddress(), mode == 1)).show())
+                    .show();
+        } catch (SecurityException e) {
+            Toast.makeText(this, "Bluetooth permission required", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void showController(ControllerType type) {
+        showController(type, null, false);
+    }
+
+    private void showController(ControllerType type, String ds4, boolean swap) {
         String bluetoothAddress = PreferenceUtils.getBluetoothAddress(this);
         boolean ask = PreferenceUtils.shouldAskMacAddress(this);
         if (Objects.isNull(bluetoothAddress) && ask) {
@@ -283,10 +318,10 @@ public class MainActivity extends AppCompatActivity {
             View inflate = getLayoutInflater().inflate(R.layout.alert_bluetooth_address, null);
             final EditText macEditText = inflate.findViewById(R.id.macEditText);
             builder.setView(inflate);
-            builder.setNegativeButton(getText(R.string.later), (e, w) -> showJoyconImpl(type));
+            builder.setNegativeButton(getText(R.string.later), (e, w) -> showJoyconImpl(type, ds4, swap));
             builder.setNeutralButton(R.string.never_ask_again, (e, w) -> {
                 PreferenceUtils.doNotAskMacAddress(this, false);
-                showJoyconImpl(type);
+                showJoyconImpl(type, ds4, swap);
             });
             builder.setPositiveButton(getText(R.string.set), (e, w) -> {
                 Editable editable = macEditText.getText();
@@ -295,7 +330,7 @@ public class MainActivity extends AppCompatActivity {
                         String btStr = editable.toString();
                         MacUtils.parseMacAddress(btStr);
                         PreferenceUtils.setBluetoothAddress(getApplicationContext(), btStr);
-                        showJoyconImpl(type);
+                        showJoyconImpl(type, ds4, swap);
                         return;
                     } catch (IllegalArgumentException exception) {
                         Log.e(TAG, exception.getMessage(), exception);
@@ -305,13 +340,15 @@ public class MainActivity extends AppCompatActivity {
             });
             builder.show();
         } else {
-            showJoyconImpl(type);
+            showJoyconImpl(type, ds4, swap);
         }
     }
 
-    private void showJoyconImpl(Serializable type) {
+    private void showJoyconImpl(Serializable type, String ds4, boolean swap) {
         Intent intent = new Intent(this, ControllerActivity.class);
         intent.putExtra(CONTROLLER_TYPE, type);
+        intent.putExtra(ControllerActivity.DS4_ADDRESS, ds4);
+        intent.putExtra(ControllerActivity.DS4_SWAP, swap);
         startActivity(intent);
     }
 
