@@ -57,3 +57,17 @@ python3 a53-patch/test_patch.py
 ```
 
 Set `JCD_ORIGINAL_SO=/path/to/original.so` to include firmware/hash fixtures.
+
+## Soft-reboot compatibility (0.1.1-alpha candidate)
+
+Companion 1.2.1's unmodified APEX setup is not idempotent on this A53:
+a second bind can copy the shim into the original JNI slot. The exact
+firmware-specific fix is documented in [SOFT-REBOOT.md](SOFT-REBOOT.md).
+Install the Companion fix as well as the updated DS4 addon to support
+soft reboot testing. The addon now verifies the mount and reuses an
+already-patched overlay without changing Bluetooth settings.
+
+The test suite models mount identity, SHA checks and failure/reentry paths;
+it does not test the Android kernel, SELinux, real soft reboot or other
+Bluetooth features. A previously corrupted/duplicated overlay must be
+cleared with a **full** reboot before testing.
