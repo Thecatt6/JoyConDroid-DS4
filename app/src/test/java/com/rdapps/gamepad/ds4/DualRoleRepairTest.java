@@ -12,7 +12,8 @@ public class DualRoleRepairTest {
 
     @Test public void reportsOnlyTheFinalReason() {
         assertEquals(null, sh("echo 'Patch active; Bluetooth restarted'"));
-        assertEquals("Companion disabled", sh("echo first; echo 'Companion disabled'; echo; exit 1"));
+        assertEquals("Companion disabled",
+                sh("echo first; echo 'Companion disabled'; echo; exit 1"));
         assertEquals("root request refused", sh("exit 1"));
     }
 
