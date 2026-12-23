@@ -17,9 +17,9 @@ validated and must not install this fix.
 - Unknown original, duplicate mount, different namespace, orphan overlay,
   or modified shim: fail closed with a diagnostic. Do not automatically
   unmount an active Bluetooth library; recover with a full reboot.
-- DS4 service 0.1.1-alpha: checks Companion mount identity and shim before
-  applying its patch. If v4 is already present, preserves it without a
-  radio restart. Incomplete previous attempts still require investigation.
+- DS4 module 0.2.0-alpha: repairs what the unmodified Companion script leaves
+  after a soft reboot, so this Companion fix is optional with it. If v4 is
+  already loaded, preserves it without a radio restart. See README.md.
   Disabling the addon after applying v4 requires a full reboot to remove
   the in-RAM patch. Disabling Companion also requires a full reboot.
 
@@ -91,7 +91,7 @@ logcat -d -s JCD-A53-OVERLAY:I JCD-DS4-BOOT:I
    now v4 (see manifest), with one mount and no crash loop. Check
    `/data/adb/modules/jcd_ds4_dual_role_a53/last-boot.log`.
 4. Repeat two soft reboots. Expect unchanged v4 hash, one mount, and
-   "Existing verified v4 overlay reused" if the service reruns.
+   "Patch active; Bluetooth not restarted" if the service reruns.
    Test simultaneous DS4-to-tablet forwarding and ordinary Bluetooth.
    Test other Bluetooth modules individually before assuming compatibility.
 

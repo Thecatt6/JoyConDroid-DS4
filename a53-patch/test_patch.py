@@ -5,7 +5,7 @@ import os
 import re
 import struct
 import unittest
-from patch_dual_role import assemble, make_patch, parse_mac, ALIASES, HERE, CAVE, EXTERNALS
+from patch_dual_role import assemble, branch, make_patch, parse_mac, ALIASES, HERE, CAVE, EXTERNALS
 
 class Machine:
     """Interpreter for the tiny trampoline instruction subset as decoded by llvm-objdump."""
@@ -141,5 +141,19 @@ class PatchTest(unittest.TestCase):
         image,_,patches=make_patch(self.original,parse_mac("dynamic"))
         self.assertEqual(__import__("hashlib").sha256(image).hexdigest(),"80b2fdb68cb8729780780cb39db11588013609fa9144ed66da45d3cc851dd491")
         self.assertEqual(len(patches),15)
+
+class AppProbeTest(unittest.TestCase):
+    """DualRolePatch.java must look for the hooks this generator really writes."""
+    def test_app_constants(self):
+        java=(HERE.parent/"app/src/main/java/com/rdapps/gamepad/ds4/DualRolePatch.java").read_text()
+        app={k:int(v,16) for k,v in re.findall(r"int (\w+_HOST_\w+) = (0x[0-9a-f]+);",java)}
+        generator=(HERE/"patch_dual_role.py").read_text()
+        stock={int(a,16):int(b,16) for a,b in re.findall(r"(0x[0-9a-f]+): \((0x[0-9a-f]+),",generator)}
+        self.assertEqual(stock[app["DISABLE_HOST_OFFSET"]],app["DISABLE_HOST_STOCK"])
+        self.assertEqual(stock[app["RESTORE_HOST_OFFSET"]],app["RESTORE_HOST_STOCK"])
+        self.assertIn("branch(0x61f65c,0x61f044,True)",generator)
+        self.assertEqual(branch(0x61f65c,0x61f044,True),app["DISABLE_HOST_PATCHED"])
+        self.assertIn("0x62099c: (0x9400ad12, 0xd503201f)",generator)
+        self.assertEqual(0xd503201f,app["RESTORE_HOST_PATCHED"])
 
 if __name__=="__main__": unittest.main(verbosity=2)
