@@ -157,17 +157,7 @@ public class ControllerActivity extends AppCompatActivity {
             bar.addView(ds4Status, new android.widget.LinearLayout.LayoutParams(0, -2, 1));
             android.widget.Button reconnect = new android.widget.Button(this);
             reconnect.setText("Resume DS4 input");
-            reconnect.setOnClickListener(v -> {
-                ds4Stopped=false;
-                if (bluetoothControllerService != null) bluetoothControllerService.reconnectDs4();
-                if (nativeDs4 != null) {
-                    nativeDs4.setActive(true);
-                    if (!nativeDs4.hasSource()) {
-                        nativeDs4.retryConnection();
-                        android.widget.Toast.makeText(this,"Press PS or connect the paired DS4 in Bluetooth settings",android.widget.Toast.LENGTH_LONG).show();
-                    }
-                }
-            });
+            reconnect.setOnClickListener(v -> resumeDs4(false));
             bar.addView(reconnect);
             android.widget.Button stop = new android.widget.Button(this);
             stop.setText("Stop DS4");
@@ -236,6 +226,45 @@ public class ControllerActivity extends AppCompatActivity {
         transaction.commit();
 
         askingDiscoverable = false;
+    }
+
+    private void resumeDs4(boolean tryAnyway) {
+        ds4Stopped = false;
+        if (bluetoothControllerService != null
+                && !bluetoothControllerService.resumeDs4(tryAnyway)) {
+            explainDualRoleBlocked();
+            return;
+        }
+        if (nativeDs4 != null) {
+            nativeDs4.setActive(true);
+            if (!nativeDs4.hasSource()) {
+                nativeDs4.retryConnection();
+                Toast.makeText(this, "Press PS or connect the paired DS4 in Bluetooth settings",
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    private void explainDualRoleBlocked() {
+        String error = bluetoothControllerService.getDualRoleRepairError();
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+                .setTitle("Dual-role Bluetooth is not active")
+                .setMessage("Without the v4 patch Android disconnects the DualShock 4 as soon as "
+                        + "JoyConDroid starts acting as a controller, and rejects it afterwards. "
+                        + "JoyConDroid has released Bluetooth HID: press PS and the DS4 can "
+                        + "reconnect to this phone."
+                        + (error == null ? "" : "\n\nAutomatic repair: " + error)
+                        + "\n\nDetails: "
+                        + "/data/adb/modules/jcd_ds4_dual_role_a53/last-boot.log")
+                .setNeutralButton("Try anyway", (d, which) -> resumeDs4(true));
+        if (bluetoothControllerService.canRepairDualRole()) {
+            dialog.setNegativeButton("Keep DS4 on phone", null)
+                    .setPositiveButton("Repair now",
+                            (d, which) -> bluetoothControllerService.repairDualRole());
+        } else {
+            dialog.setPositiveButton("Keep DS4 on phone", null);
+        }
+        dialog.show();
     }
 
     private void chooseSimulatorReceiver() {
@@ -483,7 +512,8 @@ public class ControllerActivity extends AppCompatActivity {
         public void scanModeChanged(int mode) {
             askingDiscoverable = false;
             if (mode != SCAN_MODE_CONNECTABLE_DISCOVERABLE && bluetoothControllerService != null
-                    && !bluetoothControllerService.isConnected()) {
+                    && !bluetoothControllerService.isConnected()
+                    && !bluetoothControllerService.isDualRoleBlocked()) {
                 startHidDeviceDiscovery();
             }
         }

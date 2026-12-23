@@ -61,6 +61,45 @@ It does not emulate a full Switch negotiation or test real Bluetooth.
    check D-pad, triggers and disconnect/reconnect. Logs:
    adb logcat -s JCD-NativeDs4 BluetoothControllerService
 
+## DS4 disconnects and cannot reconnect to the phone
+
+This is what stock Android does when the v4 overlay is **not** loaded:
+registering a HID Device app disables HID Host, which drops a connected DS4,
+and every later PS press is rejected because HID Device does not accept
+gamepads. The registration belongs to the foreground service, so leaving the
+screen is not enough; only releasing it gives the controller back.
+
+The app now detects this and releases HID Device by itself:
+
+- If `/dev/btlib64/libbluetooth_jni_orig.so` is readable and contains the exact
+  unpatched A53 code, HID Device is not registered at all.
+- Otherwise it is released when the DS4 is dropped by the registration, or
+  links up briefly twice in a row without ever reaching HID Host.
+
+Then, on the supported A53, it asks the patch module (0.2.0 or newer) to put the
+patch back. **Bluetooth restarts, not the phone**; press PS once afterwards.
+This needs root for JoyConDroid (KernelSU > Superuser) and runs one fixed
+command, at most once per session unless "Repair now" is pressed. Without root
+the module still repairs at every boot and soft reboot, and from its Action
+button in KernelSU.
+
+If the repair fails, the status line gives the reason and HID Device stays
+released: PS reconnects the DS4 to the phone, "Resume DS4 input" shows details.
+With an older build, force-stop JoyConDroid in Android settings, then press PS.
+
+    adb shell 'su -c "sh /data/adb/modules/jcd_ds4_dual_role_a53/jcd-overlay.sh status"'
+    adb shell 'su -c "cat /data/adb/modules/jcd_ds4_dual_role_a53/last-boot.log"'
+
+Returning to the DS4 screen (for example from Bluetooth settings) keeps the
+existing HID Device registration instead of releasing and repeating it.
+This detection was verified against a model of the AOSP 16 stack, not yet on
+the phone.
+
+Resume itself sends no Bluetooth disconnect. If its "Press PS or connect the
+paired DS4" message appears, the DS4 was already gone before the tap. If the
+DS4 was still connected and drops only at the tap, the cause is a different
+one: collect `adb logcat -s JCD-NativeDs4 JCD-DS4-IO JCD-DS4-BOOT`.
+
 ## Remaining limitations
 
 - No actual Switch handshake tested; the v4 dynamic overlay is firmware-specific,
@@ -82,7 +121,8 @@ It does not emulate a full Switch negotiation or test real Bluetooth.
 - Reacquire input automatically on Android device addition. Up to three
   optional HID Host reconnect requests use the selected bonded address if
   the hidden method is accessible; no pairing reset, security-policy change
-  or raw socket. If denied, use PS / Bluetooth settings.
+  or raw socket. Android 16 requires BLUETOOTH_PRIVILEGED for this request,
+  so expect it to be denied and use PS / Bluetooth settings.
 - Full reports default to 60/s for DS4 only, with nanosecond pacing and no catch-up bursts; select 15/30/60 per session from
   DS4 feedback / report rate. Physical latency/radio throughput unverified.
   0x3f now has Pro buttons, hat and four real 16-bit axes; mode switches

@@ -38,8 +38,13 @@ import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.SystemClock;
+import androidx.core.content.ContextCompat;
 import com.rdapps.gamepad.ControllerActivity;
 import com.rdapps.gamepad.R;
+import com.rdapps.gamepad.ds4.DualRoleGuard;
+import com.rdapps.gamepad.ds4.DualRolePatch;
+import com.rdapps.gamepad.ds4.DualRoleRepair;
 import com.rdapps.gamepad.led.LedState;
 import com.rdapps.gamepad.protocol.ControllerType;
 import com.rdapps.gamepad.protocol.JoyController;
@@ -70,6 +75,9 @@ public class BluetoothControllerService extends Service implements BluetoothProf
     public static final String NINTENDO_SWITCH = "Nintendo Switch";
 
     private static final String INTENT_DISCONNECT = "INTENT_DISCONNECT";
+    // BluetoothHidHost.ACTION_CONNECTION_STATE_CHANGED is not in the public SDK.
+    private static final String HID_HOST_STATE_CHANGED =
+            "android.bluetooth.input.profile.action.CONNECTION_STATE_CHANGED";
 
 
     private static final int NOTIFICATION_ID = 1332;
@@ -83,6 +91,7 @@ public class BluetoothControllerService extends Service implements BluetoothProf
 
     private Handler mainHandler;
     private BroadcastReceiver batteryReceiver;
+    private BroadcastReceiver ds4LinkReceiver;
 
     private final Object registerLock = new Object();
 
@@ -98,6 +107,15 @@ public class BluetoothControllerService extends Service implements BluetoothProf
     private int ds4LastButtons=-1;
     private boolean ds4LastAccepted;
     private volatile String ds4Status = "DS4: waiting for HID registration";
+    private final DualRoleGuard dualRoleGuard = new DualRoleGuard();
+    // HID Device is deliberately left unregistered so Android can keep the DS4.
+    private volatile boolean dualRoleBlocked;
+    private volatile boolean dualRolePatchMissing;
+    private volatile boolean dualRoleOverride;
+    private volatile boolean dualRoleRepairing;
+    // One automatic repair per session; more only when the user asks.
+    private volatile boolean dualRoleRepairTried;
+    private volatile String dualRoleRepairError;
 
     private boolean isDs4Source(BluetoothDevice device) {
         return device != null && ds4Address != null && ds4Address.equalsIgnoreCase(device.getAddress());
@@ -150,6 +168,200 @@ public class BluetoothControllerService extends Service implements BluetoothProf
     public synchronized void reconnectDs4() {
         closeDs4();
         startDs4();
+    }
+
+    public boolean isDualRoleBlocked() {
+        return dualRoleBlocked;
+    }
+
+    /**
+     * Resumes DS4 input, registering HID Device again if it had been released.
+     *
+     * @param tryAnyway register even though Android is expected to drop the DS4
+     * @return false if HID Device stays released to keep the DS4 on the phone
+     */
+    public boolean resumeDs4(boolean tryAnyway) {
+        if (!dualRoleBlocked) {
+            reconnectDs4();
+            return true;
+        }
+        if (dualRoleRepairing) {
+            return true;
+        }
+        boolean patchLoadedSince = dualRolePatchMissing
+                && DualRolePatch.probe() == DualRolePatch.State.PRESENT;
+        if (!tryAnyway && !patchLoadedSince) {
+            return !dualRoleRepairTried && repairDualRole();
+        }
+        unblockDualRole(tryAnyway);
+        return true;
+    }
+
+    private void unblockDualRole(boolean override) {
+        synchronized (registerLock) {
+            dualRoleOverride = override;
+            dualRoleBlocked = false;
+            updateDs4Status("DS4: waiting for HID registration");
+            state = State.STARTING;
+            // If the release is still in progress, its callback registers again. If
+            // Bluetooth is still restarting, onServiceConnected does.
+            if (serviceConnected && bluetoothHidDevice != null && !appRegistered) {
+                registerApp();
+            }
+        }
+    }
+
+    public String getDualRoleRepairError() {
+        return dualRoleRepairError;
+    }
+
+    public boolean canRepairDualRole() {
+        return DualRoleRepair.isSupported();
+    }
+
+    /**
+     * Lets the root module put the patch back, then registers HID Device again.
+     *
+     * @return false if this phone has no patch module
+     */
+    public boolean repairDualRole() {
+        if (dualRoleRepairing) {
+            return true;
+        }
+        if (!dualRoleBlocked || !DualRoleRepair.isSupported()) {
+            return false;
+        }
+        dualRoleRepairing = true;
+        dualRoleRepairTried = true;
+        dualRoleRepairError = null;
+        updateDs4Status("DS4: reloading the dual-role patch, Bluetooth restarts by itself");
+        new Thread(() -> {
+            String error = DualRoleRepair.run();
+            mainHandler.post(() -> onDualRoleRepaired(error));
+        }, "jcd-dual-role-repair").start();
+        return true;
+    }
+
+    private void onDualRoleRepaired(String error) {
+        dualRoleRepairing = false;
+        dualRoleRepairError = error;
+        android.util.Log.i("JCD-NativeDs4", "Patch repair: " + (error == null ? "OK" : error));
+        if (state == State.DESTROYING || !dualRoleBlocked) {
+            return;
+        }
+        if (error == null) {
+            unblockDualRole(false);
+        } else {
+            updateDs4Status("DS4: automatic repair failed (" + error
+                    + "). Press PS to keep the controller on this phone, Resume for details.");
+        }
+    }
+
+    private boolean mayRegisterForDs4() {
+        if (dualRoleBlocked) {
+            return false;
+        }
+        if (!dualRoleOverride && DualRolePatch.probe() == DualRolePatch.State.MISSING) {
+            releaseHidDevice("DS4: dual-role patch not loaded. HID Device left off so the "
+                    + "controller can stay on this phone. Press Resume for details.");
+            return false;
+        }
+        return true;
+    }
+
+    private void onHidHostLost(String evidence) {
+        if (ds4Address == null || dualRoleBlocked) {
+            return;
+        }
+        android.util.Log.w("JCD-NativeDs4", "HID Host lost to HID Device: " + evidence);
+        if (deviceConnected) {
+            updateDs4Status("DS4: Android dropped the controller while the receiver is connected "
+                    + "(dual-role patch not working)");
+            return;
+        }
+        releaseHidDevice("DS4: Android dropped the controller for HID Device, now released. "
+                + "Press PS to reconnect it to this phone; press Resume for details.");
+    }
+
+    /** Gives HID Host back to Android; an unpatched stack otherwise keeps rejecting the DS4. */
+    private void releaseHidDevice(String status) {
+        synchronized (registerLock) {
+            if (dualRoleBlocked || state == State.DESTROYING) {
+                return;
+            }
+            dualRoleBlocked = true;
+            dualRoleOverride = false;
+            dualRolePatchMissing = DualRolePatch.probe() == DualRolePatch.State.MISSING;
+            state = State.INITIAL;
+            // A registration still in progress is released by its own callback.
+            if (appRegistered) {
+                unregisterApp();
+            }
+        }
+        closeDs4();
+        updateDs4Status(status);
+        android.util.Log.w("JCD-NativeDs4",
+                "HID Device released; patchMissing=" + dualRolePatchMissing);
+        if (!dualRoleRepairTried) {
+            repairDualRole();
+        }
+    }
+
+    private void onDs4LinkEvent(Intent intent) {
+        BluetoothDevice device;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE,
+                    BluetoothDevice.class);
+        } else {
+            @SuppressWarnings("deprecation")
+            BluetoothDevice deprecatedDevice =
+                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+            device = deprecatedDevice;
+        }
+        if (!isDs4Source(device)) {
+            return;
+        }
+        String action = intent.getAction();
+        long now = SystemClock.elapsedRealtime();
+        boolean lost = false;
+        if (BluetoothDevice.ACTION_ACL_CONNECTED.equals(action)) {
+            android.util.Log.i("JCD-NativeDs4", "DS4 link up registered=" + appRegistered);
+            dualRoleGuard.linkConnected(now);
+        } else if (BluetoothDevice.ACTION_ACL_DISCONNECTED.equals(action)) {
+            android.util.Log.i("JCD-NativeDs4", "DS4 link down registered=" + appRegistered);
+            lost = dualRoleGuard.linkDisconnected(now);
+        } else if (HID_HOST_STATE_CHANGED.equals(action)) {
+            int previous = intent.getIntExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, -1);
+            int current = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1);
+            android.util.Log.i("JCD-NativeDs4", "DS4 HID Host " + previous + " -> " + current
+                    + " registered=" + appRegistered);
+            lost = dualRoleGuard.hostChanged(previous == BluetoothProfile.STATE_CONNECTED,
+                    current == BluetoothProfile.STATE_CONNECTED, now);
+        }
+        if (lost) {
+            onHidHostLost(action);
+        }
+    }
+
+    /** The Activity came back; registering again would only disturb a working DS4 link. */
+    private void continueDs4Session() {
+        if (dualRoleBlocked) {
+            resumeDs4(false);
+            return;
+        }
+        if (simulatorReceiver != null) {
+            connect(simulatorReceiver);
+            return;
+        }
+        Optional<BluetoothDevice> nintendoSwitch = getConnectedNintendoSwitch();
+        if (nintendoSwitch.isPresent()) {
+            connect(nintendoSwitch.get());
+        } else if (state != State.STARTING) {
+            state = State.DISCOVERY;
+            if (controllerActivity != null) {
+                controllerActivity.startHidDeviceDiscovery();
+            }
+        }
     }
 
     private synchronized void startDs4() {
@@ -371,6 +583,19 @@ public class BluetoothControllerService extends Service implements BluetoothProf
         };
         registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
 
+        ds4LinkReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                onDs4LinkEvent(intent);
+            }
+        };
+        IntentFilter ds4LinkFilter = new IntentFilter(HID_HOST_STATE_CHANGED);
+        ds4LinkFilter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
+        ds4LinkFilter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
+        // Bluetooth does not run as the system UID: NOT_EXPORTED would hide its broadcasts.
+        ContextCompat.registerReceiver(this, ds4LinkReceiver, ds4LinkFilter,
+                ContextCompat.RECEIVER_EXPORTED);
+
         startForeground();
     }
 
@@ -499,12 +724,22 @@ public class BluetoothControllerService extends Service implements BluetoothProf
 
         String requestedDs4 = intent == null ? ds4Address : intent.getStringExtra(ControllerActivity.DS4_ADDRESS);
         boolean requestedSwap = intent == null ? ds4Swap : intent.getBooleanExtra(ControllerActivity.DS4_SWAP, false);
-        if (Objects.nonNull(switchController) && deviceConnected && type != null
+        boolean sameSession = Objects.nonNull(switchController) && type != null
                 && controllerType == type && Objects.equals(requestedDs4, ds4Address)
-                && requestedSwap == ds4Swap) {
+                && requestedSwap == ds4Swap;
+        if (sameSession && deviceConnected) {
+            return START_STICKY;
+        }
+        if (sameSession && ds4Address != null && state != State.DISCONNECTED
+                && (appRegistered || dualRoleBlocked)) {
+            continueDs4Session();
             return START_STICKY;
         }
         closeDs4();
+        dualRoleBlocked = false;
+        dualRoleOverride = false;
+        dualRoleRepairTried = false;
+        dualRoleRepairError = null;
         simulatorReceiver = null;
         ds4Address = requestedDs4;
         ds4Swap = requestedSwap;
@@ -553,6 +788,9 @@ public class BluetoothControllerService extends Service implements BluetoothProf
     }
 
     private void registerApp() {
+        if (ds4Address != null && !mayRegisterForDs4()) {
+            return;
+        }
         if (registrationRetryCounter >= MAX_REGISTRATION_RETRY) {
             mainHandler.post(() -> couldNotRegisterApp(getApplicationContext()));
         } else {
@@ -580,6 +818,7 @@ public class BluetoothControllerService extends Service implements BluetoothProf
                     QOS_DELAY_VARIATION
             );
 
+            dualRoleGuard.registrationRequested(SystemClock.elapsedRealtime());
             try {
                 boolean isRegisterCommandSent = bluetoothHidDevice.registerApp(
                         bluetoothHidDeviceAppSdpSettings,
@@ -623,6 +862,10 @@ public class BluetoothControllerService extends Service implements BluetoothProf
         if (Objects.nonNull(batteryReceiver)) {
             unregisterReceiver(batteryReceiver);
             batteryReceiver = null;
+        }
+        if (Objects.nonNull(ds4LinkReceiver)) {
+            unregisterReceiver(ds4LinkReceiver);
+            ds4LinkReceiver = null;
         }
 
         NotificationManager notificationManager = (NotificationManager)
@@ -732,6 +975,7 @@ public class BluetoothControllerService extends Service implements BluetoothProf
         log(TAG, "Disconnected Profile: " + profile);
         serviceConnected = false;
         appRegistered = false;
+        dualRoleGuard.registrationChanged(false, SystemClock.elapsedRealtime());
         closeDs4();
     }
 
@@ -755,6 +999,11 @@ public class BluetoothControllerService extends Service implements BluetoothProf
         public void onAppStatusChanged(BluetoothDevice pluggedDevice, boolean registered) {
             log(TAG, "onAppStatusChanged: device=" + pluggedDevice + " state=" + state);
             appRegistered = registered;
+            dualRoleGuard.registrationChanged(registered, SystemClock.elapsedRealtime());
+            if (registered && dualRoleBlocked) {
+                unregisterApp();
+                return;
+            }
             if (registered) {
                 startDs4();
                 setBluetoothAdapterName(switchController.getBtName());
@@ -792,7 +1041,12 @@ public class BluetoothControllerService extends Service implements BluetoothProf
         }
 
         public void onConnectionStateChanged(BluetoothDevice device, int state) {
-            if (isDs4Source(device)) return;
+            if (isDs4Source(device)) {
+                if (state == BluetoothProfile.STATE_CONNECTED) {
+                    mainHandler.post(() -> onHidHostLost("DS4 routed to HID Device"));
+                }
+                return;
+            }
             log(TAG, "onConnectionStateChanged: device=" + device + " state=" + state);
             if (!isNintendoReceiver(device)) return;
             if (simulatorReceiver != null) android.util.Log.i("JCD-SwitchSim", "HID state=" + state);
