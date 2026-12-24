@@ -8,7 +8,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Asks the A53 root module to put the dual-role patch back. The module restarts Bluetooth,
- * not the phone. This fixed command is the only thing the app ever runs as root.
+ * not the phone. Besides this fixed command, only {@link Ds4RootReader} runs as root.
  */
 public final class DualRoleRepair {
     private static final String SCRIPT =

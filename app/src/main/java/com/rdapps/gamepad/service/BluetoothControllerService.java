@@ -38,10 +38,13 @@ import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import androidx.core.content.ContextCompat;
 import com.rdapps.gamepad.ControllerActivity;
 import com.rdapps.gamepad.R;
+import com.rdapps.gamepad.ds4.Ds4BackgroundInput;
+import com.rdapps.gamepad.ds4.Ds4Report;
 import com.rdapps.gamepad.ds4.DualRoleGuard;
 import com.rdapps.gamepad.ds4.DualRolePatch;
 import com.rdapps.gamepad.ds4.DualRoleRepair;
@@ -116,6 +119,10 @@ public class BluetoothControllerService extends Service implements BluetoothProf
     // One automatic repair per session; more only when the user asks.
     private volatile boolean dualRoleRepairTried;
     private volatile String dualRoleRepairError;
+    // Changed on the main thread only; null unless background input is on and DS4 input runs.
+    private volatile Ds4BackgroundInput ds4Background;
+    private volatile Integer ds4PlayerColor;
+    private PowerManager.WakeLock ds4WakeLock;
 
     private boolean isDs4Source(BluetoothDevice device) {
         return device != null && ds4Address != null && ds4Address.equalsIgnoreCase(device.getAddress());
@@ -154,7 +161,8 @@ public class BluetoothControllerService extends Service implements BluetoothProf
 
     private synchronized void closeDs4() {
         ds4NativeActive = false;
-        if(controllerActivity!=null) controllerActivity.ds4Rumble(0,0);
+        ds4Rumble(0, 0);
+        mainHandler.post(this::updateDs4Background);
         if (switchController != null && switchController.isDs4Mode()) {
             switchController.applyDs4(com.rdapps.gamepad.ds4.Ds4Report.neutral(), ds4Swap);
         }
@@ -168,6 +176,135 @@ public class BluetoothControllerService extends Service implements BluetoothProf
     public synchronized void reconnectDs4() {
         closeDs4();
         startDs4();
+    }
+
+    public boolean isDs4BackgroundEnabled() {
+        return PreferenceUtils.isDs4BackgroundEnabled(getApplicationContext());
+    }
+
+    /** Lets DS4 input continue without the app in front and with the screen off; needs root. */
+    public void setDs4BackgroundEnabled(boolean enabled) {
+        PreferenceUtils.setDs4BackgroundEnabled(getApplicationContext(), enabled);
+        updateDs4Background();
+        if (!enabled && ds4NativeActive) {
+            updateDs4Status("DS4: Android input active — keep this screen open");
+        }
+    }
+
+    /** Returns the background input while it reads the DS4 in place of the Activity, or null. */
+    public Ds4BackgroundInput getDs4Background() {
+        Ds4BackgroundInput background = ds4Background;
+        return background != null && background.isRunning() ? background : null;
+    }
+
+    /** Starts or stops background input to match the setting and the DS4 session. */
+    private void updateDs4Background() {
+        String address = ds4Address;
+        boolean wanted = ds4NativeActive && address != null && state != State.DESTROYING
+                && Ds4BackgroundInput.isSupported() && isDs4BackgroundEnabled();
+        Ds4BackgroundInput current = ds4Background;
+        if (current != null && !(wanted && address.equals(current.getAddress()))) {
+            ds4Background = null;
+            current.close();
+            applyDs4(Ds4Report.neutral());
+        }
+        if (wanted && ds4Background == null) {
+            Ds4BackgroundInput next = new Ds4BackgroundInput(this, address,
+                    new Ds4BackgroundInput.Listener() {
+                        @Override
+                        public void onReport(Ds4Report report) {
+                            applyDs4(report);
+                        }
+
+                        @Override
+                        public void onStateChanged() {
+                            onDs4BackgroundChanged();
+                        }
+                    });
+            ds4Background = next;
+            if (ds4PlayerColor != null) {
+                next.color(ds4PlayerColor);
+            }
+            next.start();
+        }
+        if (wanted) {
+            updateDs4Status(getString(backgroundStatus(ds4Background.getState())));
+        }
+        updateDs4WakeLock();
+        ControllerActivity activity = controllerActivity;
+        if (activity != null) {
+            activity.updateDs4Capture();
+        }
+    }
+
+    private void onDs4BackgroundChanged() {
+        Ds4BackgroundInput background = ds4Background;
+        if (background != null && background.getState() == Ds4BackgroundInput.State.FAILED) {
+            // Off again, so that the button never promises what does not work.
+            PreferenceUtils.setDs4BackgroundEnabled(getApplicationContext(), false);
+            updateDs4Status(background.getError() == null
+                    ? getString(R.string.ds4_background_no_root)
+                    : getString(R.string.ds4_background_failed, background.getError()));
+        }
+        updateDs4Background();
+    }
+
+    private static int backgroundStatus(Ds4BackgroundInput.State state) {
+        switch (state) {
+            case CAPTURING:
+                return R.string.ds4_background_active;
+            case WAITING:
+                return R.string.ds4_background_waiting;
+            case BUSY:
+                return R.string.ds4_background_busy;
+            default:
+                return R.string.ds4_background_starting;
+        }
+    }
+
+    /** Reports to the receiver stop when the CPU sleeps, which it may do with the screen off. */
+    private void updateDs4WakeLock() {
+        Ds4BackgroundInput background = ds4Background;
+        // With both controller and receiver gone the phone may sleep; Bluetooth wakes it.
+        boolean needed = background != null && (deviceConnected
+                || background.getState() == Ds4BackgroundInput.State.STARTING
+                || background.getState() == Ds4BackgroundInput.State.CAPTURING);
+        if (needed && !ds4WakeLock.isHeld()) {
+            ds4WakeLock.acquire();
+        } else if (!needed && ds4WakeLock.isHeld()) {
+            ds4WakeLock.release();
+        }
+    }
+
+    private void ds4Rumble(int left, int right) {
+        Ds4BackgroundInput background = getDs4Background();
+        ControllerActivity activity = controllerActivity;
+        if (background != null) {
+            mainHandler.post(() -> background.rumble(left, right));
+        } else if (activity != null) {
+            activity.ds4Rumble(left, right);
+        }
+    }
+
+    private void ds4PlayerLights(LedState... leds) {
+        int[] colors = {0xff0000ff, 0xffff0000, 0xff00ff00, 0xffff00ff};
+        int selected = 0xff000000;
+        for (int i = 0; i < leds.length; i++) {
+            if (leds[i] != LedState.OFF) {
+                selected = colors[i];
+                break;
+            }
+        }
+        int rgb = selected;
+        ds4PlayerColor = rgb;
+        Ds4BackgroundInput background = ds4Background;
+        if (background != null) {
+            mainHandler.post(() -> background.color(rgb));
+        }
+        ControllerActivity activity = controllerActivity;
+        if (activity != null) {
+            activity.ds4Color(rgb);
+        }
     }
 
     public boolean isDualRoleBlocked() {
@@ -379,6 +516,7 @@ public class BluetoothControllerService extends Service implements BluetoothProf
                 return;
             }
             ds4NativeActive = true;
+            mainHandler.post(this::updateDs4Background);
             android.util.Log.i("JCD-NativeDs4", "Service input enabled");
             updateDs4Status("DS4: Android input active — connect with PS / Bluetooth settings");
         } catch (Exception e) {
@@ -386,7 +524,14 @@ public class BluetoothControllerService extends Service implements BluetoothProf
         }
     }
 
-    public synchronized void submitNativeDs4(com.rdapps.gamepad.ds4.Ds4Report report) {
+    /** Takes input read by the Activity, unless background input reads the DS4 instead. */
+    public void submitNativeDs4(Ds4Report report) {
+        if (getDs4Background() == null) {
+            applyDs4(report);
+        }
+    }
+
+    private synchronized void applyDs4(Ds4Report report) {
         boolean mode = switchController != null && switchController.isDs4Mode();
         boolean accepted = ds4NativeActive && appRegistered && mode;
         if (accepted) {
@@ -417,7 +562,7 @@ public class BluetoothControllerService extends Service implements BluetoothProf
     volatile State state;
     volatile boolean appRegistered;
     boolean serviceConnected;
-    boolean deviceConnected;
+    volatile boolean deviceConnected;
     int registrationRetryCounter;
     ControllerType controllerType;
 
@@ -562,6 +707,9 @@ public class BluetoothControllerService extends Service implements BluetoothProf
         bluetoothHidDevice = null;
         timeoutScheduler = Executors.newScheduledThreadPool(1);
         mainHandler = new Handler(getApplicationContext().getMainLooper());
+        ds4WakeLock = getSystemService(PowerManager.class)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "JoyConDroid:ds4");
+        ds4WakeLock.setReferenceCounted(false);
 
         if (Objects.isNull(bluetoothAdapter)) {
             bluetoothNotAvailable(getApplicationContext());
@@ -858,6 +1006,7 @@ public class BluetoothControllerService extends Service implements BluetoothProf
     public void onDestroy() {
         state = State.DESTROYING;
         closeDs4();
+        updateDs4Background();
 
         if (Objects.nonNull(batteryReceiver)) {
             unregisterReceiver(batteryReceiver);
@@ -1055,7 +1204,10 @@ public class BluetoothControllerService extends Service implements BluetoothProf
                 deviceConnected = true;
                 BluetoothControllerService.this.state = State.CONNECTED;
                 devicePlugged(device);
-                mainHandler.post(() -> deviceConnected(getApplicationContext()));
+                mainHandler.post(() -> {
+                    updateDs4WakeLock();
+                    deviceConnected(getApplicationContext());
+                });
             } else if (BluetoothAdapter.STATE_DISCONNECTED == state) {
                 deviceConnected = false;
                 BluetoothControllerService.this.state = State.DISCONNECTED;
@@ -1065,7 +1217,10 @@ public class BluetoothControllerService extends Service implements BluetoothProf
                     switchController.getState().setInputReportMode(com.rdapps.gamepad.report.InputReportMode.SIMPLE_HID);
                 }
                 deviceUnplugged(device);
-                mainHandler.post(() -> deviceDisconnected(getApplicationContext()));
+                mainHandler.post(() -> {
+                    updateDs4WakeLock();
+                    deviceDisconnected(getApplicationContext());
+                });
             }
         }
 
@@ -1122,7 +1277,10 @@ public class BluetoothControllerService extends Service implements BluetoothProf
             BluetoothControllerService.this.state = State.DISCONNECTED;
             //unpairDevice(device);
             deviceUnplugged(device);
-            mainHandler.post(() -> deviceDisconnected(getApplicationContext()));
+            mainHandler.post(() -> {
+                updateDs4WakeLock();
+                deviceDisconnected(getApplicationContext());
+            });
         }
     }
 
@@ -1145,7 +1303,9 @@ public class BluetoothControllerService extends Service implements BluetoothProf
     public void setPlayerLights(LedState led1, LedState led2, LedState led3, LedState led4) {
         if (controllerActivity != null) {
             controllerActivity.setPlayerLights(led1, led2, led3, led4);
-            if(ds4Address!=null && ds4NativeActive) controllerActivity.ds4PlayerLights(led1,led2,led3,led4);
+        }
+        if (ds4Address != null && ds4NativeActive) {
+            ds4PlayerLights(led1, led2, led3, led4);
         }
     }
 
@@ -1156,9 +1316,13 @@ public class BluetoothControllerService extends Service implements BluetoothProf
 
     @Override
     public void rumble(int left, int right) {
-        if (controllerActivity != null) {
-            if(ds4Address==null) controllerActivity.rumble(Math.max(left,right));
-            else if(ds4NativeActive) controllerActivity.ds4Rumble(left,right);
+        ControllerActivity activity = controllerActivity;
+        if (ds4Address != null) {
+            if (ds4NativeActive) {
+                ds4Rumble(left, right);
+            }
+        } else if (activity != null) {
+            activity.rumble(Math.max(left, right));
         }
     }
 }

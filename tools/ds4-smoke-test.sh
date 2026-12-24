@@ -38,11 +38,18 @@ public class Run {public static void main(String[] args) throws Exception {
  new com.rdapps.gamepad.ds4.DualRoleRepairTest().reportsOnlyTheFinalReason();
  new com.rdapps.gamepad.ds4.DualRoleRepairTest().explainsMissingRootModuleAndTimeout();
  System.out.println("Dual-role loss detection and overlay probe fixtures passed.");
+ var evdev=new com.rdapps.gamepad.ds4.EvdevDs4StateTest();
+ evdev.kernelDriverLayout();evdev.genericHidLayout();evdev.hatAndPacketEnd();
+ evdev.lostEventsReleaseEverything();evdev.capabilityBitmap();
+ var root=new com.rdapps.gamepad.ds4.Ds4RootClientTest();
+ root.readsMessagesAfterOtherOutput();root.explainsWhyTheReaderDidNotStart();
+ root.closingEndsTheReader();root.commandAcceptsOnlyAnAddress();
+ System.out.println("Background input decoding and root reader protocol fixtures passed.");
 }}
 JAVA
 javac --release 21 -cp "$jar" -d "$tmp" "$tmp"/org/junit/*.java "$tmp/Run.java" \
- app/src/main/java/com/rdapps/gamepad/ds4/{Ds4Report,Ds4Session,NativeDs4State,NativeDs4Input,NativeDs4Peripherals,NativeDs4Reconnect,GyroBiasCalibration,DualRoleGuard,DualRolePatch,DualRoleRepair}.java \
- app/src/test/java/com/rdapps/gamepad/ds4/{Ds4ReportTest,NativeDs4StateTest,DualRoleGuardTest,DualRolePatchTest,DualRoleRepairTest}.java
+ app/src/main/java/com/rdapps/gamepad/ds4/{Ds4Report,Ds4Session,NativeDs4State,NativeDs4Input,NativeDs4Peripherals,NativeDs4Reconnect,GyroBiasCalibration,DualRoleGuard,DualRolePatch,DualRoleRepair,Ds4Feedback,EvdevDs4State,Ds4RootProtocol,Ds4RootReader,Ds4RootClient,Ds4BackgroundInput}.java \
+ app/src/test/java/com/rdapps/gamepad/ds4/{Ds4ReportTest,NativeDs4StateTest,DualRoleGuardTest,DualRolePatchTest,DualRoleRepairTest,EvdevDs4StateTest,Ds4RootClientTest}.java
 java -cp "$tmp" Run
 
 # After an app build, exercise the actual existing Nintendo encoder too, not

@@ -41,6 +41,10 @@ Sources:
     ./gradlew :app:assembleDebug -x checkstyle
     bash tools/ds4-smoke-test.sh
 
+The "DS4 debug APK" workflow builds the same APK for every pull request and
+publishes it as an artifact. Its signing key is kept in the Actions cache; if
+that expires, the next APK installs only after uninstalling the old one.
+
 The smoke script checks raw fixtures (historical), native button/axis/neutral
 fixtures, and the actual compiled Nintendo 0x30 encoder when app classes exist.
 It does not emulate a full Switch negotiation or test real Bluetooth.
@@ -57,9 +61,38 @@ It does not emulate a full Switch negotiation or test real Bluetooth.
    JoyConDroid pairing flow. V4 routes unsolicited incoming HID based on
    the native HIDD peer record; its first-pairing lifecycle is still unverified.
    The service requests outgoing HID on a Nintendo Switch bond / known peer.
-5. Keep the Activity visible; move both sticks, press and release buttons,
+5. Keep the Activity visible, or turn on background input (see below); move both sticks, press and release buttons,
    check D-pad, triggers and disconnect/reconnect. Logs:
    adb logcat -s JCD-NativeDs4 BluetoothControllerService
+
+## Background and screen off
+
+Android gives gamepad events only to the window in front, and none with the
+screen off, where each DS4 button also wakes the phone. The "Background and
+screen off" button on the DS4 screen therefore reads the controller another way:
+
+- The service starts `Ds4RootReader` from the app's own APK as root
+  (`su`, `app_process`). It opens the DS4 nodes in `/dev/input` and takes them
+  exclusively (EVIOCGRAB), so the DS4 no longer controls or wakes the phone.
+  JoyConDroid needs root for this: KernelSU > Superuser.
+- Motion, battery, vibration and RGB still use Android's InputDevice APIs, now
+  from the foreground service. Whether Samsung keeps them working with the
+  screen off is not verified.
+- A partial wake lock keeps the CPU on while the DS4 or the receiver is connected.
+  This uses battery: tap the notification to disconnect when done.
+
+The reader ends, and Android gets the DS4 back, when the button is turned off,
+on "Stop DS4", and when the service or the app process ends. If root is refused
+or the reader fails, the setting turns itself off and the status line says why.
+A DS4 that connects is taken after half a second with no button down; until
+then, its buttons still reach Android.
+
+Pairing the receiver again still needs the DS4 screen open. After a Nintendo
+Switch disconnects, JoyConDroid removes its pairing as before, so background
+input does not reconnect it by itself.
+
+The reader was tested with synthetic events over pipes, not yet on a
+phone. Logs: `adb logcat -s JCD-NativeDs4 JCD-DS4-IO`.
 
 ## DS4 disconnects and cannot reconnect to the phone
 
@@ -107,7 +140,8 @@ one: collect `adb logcat -s JCD-NativeDs4 JCD-DS4-IO JCD-DS4-BOOT`.
   before the HIDD peer has been selected may still require an additional fix.
 - Native input mode uses Sony InputDevice identification; Android does not
   publicly associate every InputDevice with the Bluetooth MAC. Test one DS4 at
-  a time. Foreground only; reset on focus loss, background and source removal.
+  a time. Without background input: foreground only; reset on focus loss,
+  background and source removal.
 - Native input covers buttons, D-pad and sticks/triggers. API 31+ device
   peripherals now request DS4 vibration, RGB lights, battery and input-device
   accelerometer/gyro (no phone sensor/vibrator fallback). Actual availability

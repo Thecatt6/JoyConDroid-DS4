@@ -31,6 +31,7 @@ public class PreferenceUtils {
     private static final String HAPTIC_FEEDBACK_ENABLED = "HAPTIC_FEEDBACK_ENABLED";
 
     private static final String PACKET_RATE = "PACKET_RATE";
+    private static final String DS4_BACKGROUND = "DS4_BACKGROUND";
 
     public static void saveOriginalName(Context context, String name) {
         Optional<String> originalName = getOriginalName(context);
@@ -323,6 +324,18 @@ public class PreferenceUtils {
         PreferenceManager.getDefaultSharedPreferences(context)
                 .edit()
                 .remove(AMIIBO_FILE_URI)
+                .apply();
+    }
+
+    public static boolean isDs4BackgroundEnabled(Context context) {
+        return PreferenceManager.getDefaultSharedPreferences(context)
+                .getBoolean(DS4_BACKGROUND, false);
+    }
+
+    public static void setDs4BackgroundEnabled(Context context, boolean enabled) {
+        PreferenceManager.getDefaultSharedPreferences(context)
+                .edit()
+                .putBoolean(DS4_BACKGROUND, enabled)
                 .apply();
     }
 }

@@ -38,6 +38,8 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.fragment.app.FragmentManager;
 import androidx.fragment.app.FragmentTransaction;
+import com.rdapps.gamepad.ds4.Ds4BackgroundInput;
+import com.rdapps.gamepad.ds4.Ds4Feedback;
 import com.rdapps.gamepad.led.LedState;
 import com.rdapps.gamepad.log.JoyConLog;
 import com.rdapps.gamepad.nintendoswitch.ControllerFragment;
@@ -52,6 +54,7 @@ import com.rdapps.gamepad.service.BluetoothControllerService;
 import com.rdapps.gamepad.service.BluetoothControllerService.BluetoothControllerServiceBinder;
 import com.rdapps.gamepad.toast.ToastHelper;
 import com.rdapps.gamepad.util.EventUtils;
+import com.rdapps.gamepad.util.PreferenceUtils;
 import java.util.Objects;
 
 public class ControllerActivity extends AppCompatActivity {
@@ -64,20 +67,51 @@ public class ControllerActivity extends AppCompatActivity {
     private com.rdapps.gamepad.ds4.NativeDs4Input nativeDs4;
     private Integer ds4Color;
     private boolean ds4Stopped;
+    private boolean ds4Resumed;
+    private boolean ds4Capturing;
+    private android.widget.Button ds4BackgroundButton;
 
     public void ds4Rumble(int left,int right) {
         runOnUiThread(() -> { if(nativeDs4!=null && !ds4Stopped) nativeDs4.rumble(left,right); });
     }
 
-    public void ds4PlayerLights(LedState... leds) {
-        int[] colors={0xff0000ff,0xffff0000,0xff00ff00,0xffff00ff};
-        int selected=0xff000000;
-        for(int i=0;i<leds.length;i++) if(leds[i]!=LedState.OFF) {selected=colors[i]; break;}
-        int rgb=selected;
+    public void ds4Color(int rgb) {
         runOnUiThread(() -> {
-            ds4Color=rgb;
-            if(nativeDs4!=null && !ds4Stopped) nativeDs4.color(rgb);
+            ds4Color = rgb;
+            if (nativeDs4 != null && !ds4Stopped) {
+                nativeDs4.color(rgb);
+            }
         });
+    }
+
+    /** Shows who reads the DS4 now: this screen, or background input in the service. */
+    public void updateDs4Capture() {
+        if (nativeDs4 == null) {
+            return;
+        }
+        BluetoothControllerService service = bluetoothControllerService;
+        boolean background = service != null && service.getDs4Background() != null;
+        boolean capture = ds4Resumed && !ds4Stopped && !background;
+        if (capture != ds4Capturing) {
+            ds4Capturing = capture;
+            nativeDs4.setActive(capture);
+            if (capture && ds4Color != null) {
+                nativeDs4.color(ds4Color);
+            }
+        }
+        ds4BackgroundButton.setText(PreferenceUtils.isDs4BackgroundEnabled(this)
+                ? R.string.ds4_background_on : R.string.ds4_background_off);
+        if (background) {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else if (!BuildConfig.VM) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    }
+
+    private Ds4Feedback ds4Feedback() {
+        BluetoothControllerService service = bluetoothControllerService;
+        Ds4Feedback background = service == null ? null : service.getDs4Background();
+        return background == null ? nativeDs4 : background;
     }
 
     public void showDs4Status(String status) {
@@ -163,36 +197,42 @@ public class ControllerActivity extends AppCompatActivity {
             stop.setText("Stop DS4");
             stop.setOnClickListener(v -> {
                 ds4Stopped=true;
-                if(nativeDs4!=null) nativeDs4.setActive(false);
+                updateDs4Capture();
                 if (bluetoothControllerService != null) bluetoothControllerService.stopDs4();
             });
             bar.addView(stop);
             root.addView(bar, 0);
+            ds4BackgroundButton = new android.widget.Button(this);
+            ds4BackgroundButton.setOnClickListener(v -> toggleDs4Background());
+            if (Ds4BackgroundInput.isSupported()) {
+                root.addView(ds4BackgroundButton, 1);
+            }
+            updateDs4Capture();
             android.widget.Button simulator = new android.widget.Button(this);
             simulator.setText("Switch simulator (test receiver)");
             simulator.setOnClickListener(v -> chooseSimulatorReceiver());
-            root.addView(simulator, 1);
+            root.addView(simulator, root.indexOfChild(content));
             android.widget.Button feedback = new android.widget.Button(this);
             feedback.setText("DS4 feedback / report rate");
             feedback.setOnClickListener(v -> new androidx.appcompat.app.AlertDialog.Builder(this)
                     .setTitle("DualShock 4 diagnostics")
                     .setItems(new String[]{"Test vibration","LED blue","LED red","LED green","15 reports/s","30 reports/s","60 reports/s","Calibrate stationary gyroscope"},(d,i)-> {
                         if(nativeDs4==null || ds4Stopped) return;
-                        if(i==0) new android.os.Handler(getMainLooper()).postDelayed(() -> { if(nativeDs4!=null && !ds4Stopped) nativeDs4.rumble(180,120); },400);
+                        if(i==0) new android.os.Handler(getMainLooper()).postDelayed(() -> { if(nativeDs4!=null && !ds4Stopped) ds4Feedback().rumble(180,120); },400);
                         else if(i<4) {
                             ds4Color=new int[]{0xff0000ff,0xffff0000,0xff00ff00}[i-1];
-                            nativeDs4.color(ds4Color);
+                            ds4Feedback().color(ds4Color);
                         } else if(i==7) {
                             android.widget.Toast.makeText(this,"Place the controller on a stable surface for 3 seconds",android.widget.Toast.LENGTH_LONG).show();
                             new android.os.Handler(getMainLooper()).postDelayed(()->{
-                                if(nativeDs4!=null && !ds4Stopped)nativeDs4.calibrateGyro(message->
+                                if(nativeDs4!=null && !ds4Stopped)ds4Feedback().calibrateGyro(message->
                                         android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_LONG).show());
                             },500);
                         } else if(bluetoothControllerService!=null) {
                             bluetoothControllerService.setDs4PacketRate(new int[]{15,30,60}[i-4]);
                         }
                     }).show());
-            root.addView(feedback,2);
+            root.addView(feedback, root.indexOfChild(content));
         }
 
         boolean customUi = intent.getBooleanExtra(CUSTOM_UI, false);
@@ -228,6 +268,13 @@ public class ControllerActivity extends AppCompatActivity {
         askingDiscoverable = false;
     }
 
+    private void toggleDs4Background() {
+        if (bluetoothControllerService != null) {
+            bluetoothControllerService.setDs4BackgroundEnabled(
+                    !bluetoothControllerService.isDs4BackgroundEnabled());
+        }
+    }
+
     private void resumeDs4(boolean tryAnyway) {
         ds4Stopped = false;
         if (bluetoothControllerService != null
@@ -236,7 +283,7 @@ public class ControllerActivity extends AppCompatActivity {
             return;
         }
         if (nativeDs4 != null) {
-            nativeDs4.setActive(true);
+            updateDs4Capture();
             if (!nativeDs4.hasSource()) {
                 nativeDs4.retryConnection();
                 Toast.makeText(this, "Press PS or connect the paired DS4 in Bluetooth settings",
@@ -336,11 +383,13 @@ public class ControllerActivity extends AppCompatActivity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (nativeDs4 != null && !ds4Stopped) nativeDs4.setActive(true);
+        ds4Resumed = true;
+        updateDs4Capture();
     }
 
     @Override protected void onPause() {
-        if (nativeDs4 != null) nativeDs4.setActive(false);
+        ds4Resumed = false;
+        updateDs4Capture();
         super.onPause();
     }
 
@@ -414,6 +463,7 @@ public class ControllerActivity extends AppCompatActivity {
 
     private void completeBind() {
         bluetoothControllerService.setControllerActivity(this);
+        updateDs4Capture();
         JoyController device = bluetoothControllerService.getDevice();
         controllerFragment.setDevice(device);
         controllerFragment.registerAccelerometerListener();
