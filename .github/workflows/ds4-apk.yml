@@ -42,8 +42,10 @@ jobs:
       - name: Explain the failure
         if: failure()
         run: |
-          grep -nE 'error:|FAILED|went wrong|^> |Exception|AssertionError' "$RUNNER_TEMP/build.txt" \
-            | head -n 60 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 } END { print "" }' \
+          {
+            grep -E -A 2 'error:|FAILED$|AssertionError' "$RUNNER_TEMP/build.txt" | head -n 50
+            grep -A 12 'went wrong' "$RUNNER_TEMP/build.txt"
+          } | cut -c 1-300 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 } END { print "" }' \
             | sed 's/^/::error title=Build output::/'
 
       - name: Name the APK
