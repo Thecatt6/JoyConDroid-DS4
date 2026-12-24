@@ -1,0 +1,61 @@
+name: DS4 debug APK
+
+# Test build for the wireless DS4 bridge. It skips Checkstyle, which the Check
+# workflow still enforces, and publishes the APK as a downloadable artifact.
+on:
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: 'temurin'
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+
+      # Without the same key a newer APK could not be installed over an older one.
+      - name: Keep the debug signing key between builds
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.android/debug.keystore
+          key: ds4-debug-keystore
+
+      - name: Build and test
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleDebug :app:testDebugUnitTest -x checkstyle 2>&1 | tee "$RUNNER_TEMP/build.txt"
+
+      - name: Explain the failure
+        if: failure()
+        run: |
+          grep -nE 'error:|FAILED|went wrong|^> |Exception|AssertionError' "$RUNNER_TEMP/build.txt" \
+            | head -n 60 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 } END { print "" }' \
+            | sed 's/^/::error title=Build output::/'
+
+      - name: Name the APK
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/apk/JoyConDroid-DS4-${HEAD_SHA::7}.apk"
+
+      - name: Publish the APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/apk/*.apk
+          archive: false
+          if-no-files-found: error
