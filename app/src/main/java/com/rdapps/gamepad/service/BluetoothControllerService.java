@@ -169,6 +169,7 @@ public class BluetoothControllerService extends Service implements BluetoothProf
     }
 
     public synchronized void stopDs4() {
+        PreferenceUtils.clearDs4Session(getApplicationContext());
         closeDs4();
         updateDs4Status("DS4: stopped");
     }
@@ -862,6 +863,7 @@ public class BluetoothControllerService extends Service implements BluetoothProf
             }
 
             if (intent.getAction() == INTENT_DISCONNECT) {
+                PreferenceUtils.clearDs4Session(getApplicationContext());
                 state = State.DESTROYING;
                 if (Objects.nonNull(controllerActivity)) {
                     controllerActivity.finish();
@@ -873,6 +875,16 @@ public class BluetoothControllerService extends Service implements BluetoothProf
 
         String requestedDs4 = intent == null ? ds4Address : intent.getStringExtra(ControllerActivity.DS4_ADDRESS);
         boolean requestedSwap = intent == null ? ds4Swap : intent.getBooleanExtra(ControllerActivity.DS4_SWAP, false);
+        if (intent == null && requestedDs4 == null) {
+            // Sticky restart after the process was killed: restore the DS4
+            // session instead of silently becoming a plain Joy-Con, which
+            // looks exactly like "the controller stopped working".
+            requestedDs4 = PreferenceUtils.getDs4SessionAddress(getApplicationContext());
+            requestedSwap = PreferenceUtils.getDs4SessionSwap(getApplicationContext());
+            if (requestedDs4 != null) {
+                android.util.Log.i("JCD-NativeDs4", "Restored DS4 session after process restart");
+            }
+        }
         boolean sameSession = Objects.nonNull(switchController) && type != null
                 && controllerType == type && Objects.equals(requestedDs4, ds4Address)
                 && requestedSwap == ds4Swap;
@@ -892,6 +904,11 @@ public class BluetoothControllerService extends Service implements BluetoothProf
         simulatorReceiver = null;
         ds4Address = requestedDs4;
         ds4Swap = requestedSwap;
+        if (ds4Address != null) {
+            PreferenceUtils.setDs4Session(getApplicationContext(), ds4Address, ds4Swap);
+        } else {
+            PreferenceUtils.clearDs4Session(getApplicationContext());
+        }
         ds4Status = "DS4: waiting for HID registration";
 
         controllerType = type;

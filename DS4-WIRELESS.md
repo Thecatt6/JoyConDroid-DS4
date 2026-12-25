@@ -166,6 +166,17 @@ existing HID Device registration instead of releasing and repeating it.
 This detection was verified against a model of the AOSP 16 stack, not yet on
 the phone.
 
+Intermittent failures ("works perfectly, then not at all") are usually state,
+not a broken controller. Collect logs in both states (see the Termux/LogFox
+section) and compare the module status (`loaded by Bluetooth=yes/no`). The
+usual gates are: the patch is not loaded in the Bluetooth process this boot;
+PS was pressed while HID Device was registered without the patch; the Switch
+was already connected when the drop was detected, in which case the guard
+only warns and does not release HID Device; or the app process was killed and
+the sticky service restarted (the saved DS4 session is restored now, instead
+of silently losing DS4 mode). Automatic HID Host reconnect requests while the
+DS4 screen captures no longer stop after three tries.
+
 Resume itself sends no Bluetooth disconnect. If its "Press PS or connect the
 paired DS4" message appears, the DS4 was already gone before the tap. If the
 DS4 was still connected and drops only at the tap, the cause is a different

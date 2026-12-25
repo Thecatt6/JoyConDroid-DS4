@@ -32,6 +32,8 @@ public class PreferenceUtils {
 
     private static final String PACKET_RATE = "PACKET_RATE";
     private static final String DS4_BACKGROUND = "DS4_BACKGROUND";
+    private static final String DS4_SESSION_ADDRESS = "DS4_SESSION_ADDRESS";
+    private static final String DS4_SESSION_SWAP = "DS4_SESSION_SWAP";
 
     public static void saveOriginalName(Context context, String name) {
         Optional<String> originalName = getOriginalName(context);
@@ -336,6 +338,34 @@ public class PreferenceUtils {
         PreferenceManager.getDefaultSharedPreferences(context)
                 .edit()
                 .putBoolean(DS4_BACKGROUND, enabled)
+                .apply();
+    }
+
+    /** The DS4 address of the last session, or null if there is none. */
+    public static String getDs4SessionAddress(Context context) {
+        return PreferenceManager.getDefaultSharedPreferences(context)
+                .getString(DS4_SESSION_ADDRESS, null);
+    }
+
+    /** Whether the last DS4 session swapped the sticks. */
+    public static boolean getDs4SessionSwap(Context context) {
+        return PreferenceManager.getDefaultSharedPreferences(context)
+                .getBoolean(DS4_SESSION_SWAP, false);
+    }
+
+    public static void setDs4Session(Context context, String address, boolean swap) {
+        PreferenceManager.getDefaultSharedPreferences(context)
+                .edit()
+                .putString(DS4_SESSION_ADDRESS, address)
+                .putBoolean(DS4_SESSION_SWAP, swap)
+                .apply();
+    }
+
+    public static void clearDs4Session(Context context) {
+        PreferenceManager.getDefaultSharedPreferences(context)
+                .edit()
+                .remove(DS4_SESSION_ADDRESS)
+                .remove(DS4_SESSION_SWAP)
                 .apply();
     }
 }
