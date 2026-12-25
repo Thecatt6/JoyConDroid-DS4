@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise real shell branching against simulated mount identities/hashes.
-No mounts, root, Android services or firmware are used.
+No mounts, root, Android services or firmware are used. The DS4 module itself is
+covered by test_overlay.py.
 """
 import os
 from pathlib import Path
@@ -105,72 +106,6 @@ jcd_a53_overlay '{self.lib}' {NAME}
         (self.overlay / NAME).write_text('b' * 64)
         self.assertIn('Unexpected shim', self.run_setup(False))
         self.assertEqual(self.mountlog.read_text(), 'bind\n')
-
-class ServiceReuseTest(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.dev = self.root / 'dev'
-        self.dev.mkdir()
-        self.overlay = self.dev / 'btlib64'
-        self.overlay.mkdir()
-        self.apex = self.root / 'apex'
-        self.apex.symlink_to(self.overlay)
-        self.companion = self.root / 'companion'
-        self.companion.mkdir()
-        (self.companion / 'module.prop').write_text('version=1.2.1\n')
-        (self.companion / 'libbluetooth_jni_shim.so').write_text(SHIM)
-        self.module = self.root / 'ds4'
-        self.module.mkdir()
-        (self.module / 'payload.so').write_text(PATCH)
-        (self.overlay / NAME).write_text(SHIM)
-        (self.overlay / ORIGINAL).write_text(PATCH)
-        self.mounts = self.root / 'mountinfo'
-        self.mounts.write_text(f'1 2 0:1 /btlib64 {self.apex} rw - tmpfs tmpfs rw\n')
-        self.radio_log = self.root / 'radio'
-        self.radio_log.write_text('')
-        src = (HERE / 'module/service.sh').read_text()
-        src = src.replace('/proc/1/root$APEX', '$APEX')
-        src = src.replace('/apex/com.android.bt/lib64', str(self.apex))
-        src = src.replace('/dev/btlib64', str(self.dev / 'btlib64')).replace('/dev/.jcd-', str(self.dev / '.jcd-'))
-        src = src.replace('/proc/self/mountinfo', str(self.mounts)).replace('/proc/1/mountinfo', str(self.mounts))
-        src = src.replace('/data/adb/modules/JoyConDroidCompanion', str(self.companion))
-        src = src.replace('sha256sum "$1" 2>/dev/null | awk \'{print $1}\'', 'cat "$1" 2>/dev/null')
-        mocks = f"""
-getprop() {{
-  case "$1" in ro.build.fingerprint) echo 'samsung/a53xnaeea/a53x:16/BP2A.250605.031.A3/A536BXXSPGZK2:user/release-keys';;
-    sys.boot_completed) echo 1;; esac
-}}
-sleep() {{ :; }}
-log() {{ :; }}
-pidof() {{ :; }}
-stat() {{ command stat -L "$@"; }}
-svc() {{ echo svc >> '{self.radio_log}'; return 1; }}
-settings() {{ echo settings >> '{self.radio_log}'; return 1; }}
-"""
-        self.script = self.module / 'service.sh'
-        self.script.write_text(mocks + src)
-    def run_service(self, ok=True):
-        p = subprocess.run(['sh', str(self.script)], capture_output=True, text=True)
-        log = (self.module / 'last-boot.log').read_text()
-        self.assertEqual(p.returncode == 0, ok, log)
-        self.assertEqual(self.radio_log.read_text(), '')
-        return log
-    def test_existing_patch_reused_no_radio_changes(self):
-        for _ in range(3):
-            self.assertIn('Existing verified v4 overlay reused', self.run_service())
-        self.assertEqual((self.overlay / ORIGINAL).read_text(), PATCH)
-        self.assertFalse((self.module / 'pending').exists())
-    def test_invalid_or_duplicate_overlay_refused(self):
-        (self.overlay / ORIGINAL).write_text(SHIM)
-        self.assertIn('Unrecognized original library', self.run_service(False))
-        self.mounts.write_text(self.mounts.read_text() * 2)
-        self.assertIn('Companion mount or shim invalid', self.run_service(False))
-    def test_pending_refused(self):
-        (self.module / 'pending').touch()
-        self.assertIn('Previous incomplete attempt', self.run_service(False))
-
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
