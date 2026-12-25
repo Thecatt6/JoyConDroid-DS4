@@ -264,14 +264,15 @@ public class BluetoothControllerService extends Service implements BluetoothProf
 
     /** Reports to the receiver stop when the CPU sleeps, which it may do with the screen off. */
     private void updateDs4WakeLock() {
-        Ds4BackgroundInput background = ds4Background;
-        // With both controller and receiver gone the phone may sleep; Bluetooth wakes it.
-        boolean needed = background != null && (deviceConnected
-                || background.getState() == Ds4BackgroundInput.State.STARTING
-                || background.getState() == Ds4BackgroundInput.State.CAPTURING);
+        // Background input exists only for an active DS4 session. Holding the lock
+        // for the whole session keeps the reader and the HID reports running with
+        // the screen off, including while the DS4 is still connecting (WAITING) —
+        // otherwise the CPU suspends between Bluetooth wakeups and the receiver
+        // sees long gaps with no reports and drops the link.
+        boolean needed = ds4Background != null && ds4WakeLock != null;
         if (needed && !ds4WakeLock.isHeld()) {
             ds4WakeLock.acquire();
-        } else if (!needed && ds4WakeLock.isHeld()) {
+        } else if (!needed && ds4WakeLock != null && ds4WakeLock.isHeld()) {
             ds4WakeLock.release();
         }
     }

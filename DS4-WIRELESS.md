@@ -78,7 +78,8 @@ screen off" button on the DS4 screen therefore reads the controller another way:
 - Motion, battery, vibration and RGB still use Android's InputDevice APIs, now
   from the foreground service. Whether Samsung keeps them working with the
   screen off is not verified.
-- A partial wake lock keeps the CPU on while the DS4 or the receiver is connected.
+- A partial wake lock keeps the CPU on for the whole DS4 session while
+  background input is on, including while the DS4 is still connecting.
   This uses battery: tap the notification to disconnect when done.
 
 The reader ends, and Android gets the DS4 back, when the button is turned off,
@@ -90,6 +91,23 @@ then, its buttons still reach Android.
 Pairing the receiver again still needs the DS4 screen open. After a Nintendo
 Switch disconnects, JoyConDroid removes its pairing as before, so background
 input does not reconnect it by itself.
+
+If background input still does not work, grant JoyConDroid root in
+KernelSU > Superuser *before* pressing the button (and answer the prompt if
+one appears), then open "DS4 feedback / report rate" > "Root/background
+diagnostics". It shows the status line, the result of `su -c id`, and the
+Companion files `/dev/btlinkmode` and `/dev/btaddr`. The same values are in
+the log. Logs: `adb logcat -s JCD-NativeDs4 JCD-DS4-IO`.
+
+The Switch link can drop when a HID report lands while the Bluetooth link is
+renegotiating Sniff Mode. JoyConDroid therefore holds reports for 75 ms after
+a link-mode change; the mode comes from `/dev/btlinkmode` (0=Active, 1=Hold,
+2=Sniff, 3=Park), read directly in Java when `libjoycondroid_jni.so` is absent
+(the module copies that library into the app at boot, so after installing an
+APK update it is missing until the next reboot). If `/dev/btlinkmode` stays
+empty on this phone, the Mode-Change hook found no target in Samsung's
+Bluetooth library and the guard cannot run; lowering the report rate to
+15 or 30/s in the diagnostics menu is the remaining lever.
 
 The reader was tested with synthetic events over pipes, not yet on a
 phone. Logs: `adb logcat -s JCD-NativeDs4 JCD-DS4-IO`.

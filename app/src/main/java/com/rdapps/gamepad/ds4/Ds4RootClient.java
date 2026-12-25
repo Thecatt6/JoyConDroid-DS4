@@ -33,7 +33,8 @@ final class Ds4RootClient implements AutoCloseable {
         if (!address.matches("[0-9A-Fa-f:]{17}") || apk.indexOf('\'') >= 0) {
             throw new IllegalArgumentException("Unexpected address or APK path");
         }
-        String reader = "CLASSPATH='" + apk + "' exec /system/bin/app_process /system/bin "
+        String reader = "CLASSPATH='" + apk + "' exec /system/bin/app_process "
+                + "-Djava.class.path='" + apk + "' /system/bin "
                 + "--nice-name=jcd_ds4_input " + Ds4RootReader.class.getName() + " " + address;
         return new String[]{"su", "-c", reader};
     }
@@ -56,7 +57,7 @@ final class Ds4RootClient implements AutoCloseable {
     private String follow() throws IOException {
         Process started;
         try {
-            started = new ProcessBuilder(command).redirectErrorStream(true).start();
+            started = startProcess();
         } catch (IOException e) {
             return NO_ROOT;
         }
@@ -88,6 +89,27 @@ final class Ds4RootClient implements AutoCloseable {
         }
     }
 
+    private Process startProcess() throws IOException {
+        try {
+            return new ProcessBuilder(command).redirectErrorStream(true).start();
+        } catch (IOException e) {
+            if (!"su".equals(command[0])) {
+                throw e;
+            }
+            // KernelSU has installed su in different directories across releases.
+            for (String path : new String[]{"/system/bin/su", "/system/xbin/su"}) {
+                try {
+                    String[] resolved = command.clone();
+                    resolved[0] = path;
+                    return new ProcessBuilder(resolved).redirectErrorStream(true).start();
+                } catch (IOException ignored) {
+                    // Try the next location.
+                }
+            }
+            throw e;
+        }
+    }
+
     /** Ends the reader, which gives the DS4 back to Android. */
     @Override
     public synchronized void close() {
@@ -103,6 +125,9 @@ final class Ds4RootClient implements AutoCloseable {
             } catch (IOException e) {
                 // Already ended.
             }
+            // Also ends a su still waiting for its root prompt. After exec the reader
+            // is this same process, so destroying it releases the DS4 immediately.
+            process.destroy();
         }
     }
 }

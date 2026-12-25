@@ -17,7 +17,7 @@ import java.util.function.Consumer;
 public final class Ds4BackgroundInput
         implements InputManager.InputDeviceListener, Ds4Feedback, AutoCloseable {
     private static final String TAG = "JCD-NativeDs4";
-    private static final long START_TIMEOUT_MS = 20_000;
+    private static final long START_TIMEOUT_MS = 30_000;
     private static final long RESTART_DELAY_MS = 1000;
     // A reader that ends sooner than this would only fail again.
     private static final long STABLE_MS = 10_000;
@@ -128,6 +128,10 @@ public final class Ds4BackgroundInput
 
     private void onReaderStatus(byte status) {
         handler.removeCallbacks(startTimeout);
+        if (status == Ds4RootProtocol.GRAB_FAILED) {
+            fail("could not take the DS4 exclusively (EVIOCGRAB denied), see logcat JCD-NativeDs4");
+            return;
+        }
         if (status == Ds4RootProtocol.CAPTURING) {
             setState(State.CAPTURING);
         } else {
@@ -154,6 +158,7 @@ public final class Ds4BackgroundInput
     }
 
     private void fail(String reason) {
+        Log.w(TAG, "Background input failed: " + reason);
         error = Ds4RootClient.NO_ROOT.equals(reason) ? null : reason;
         client.close();
         setState(State.FAILED);

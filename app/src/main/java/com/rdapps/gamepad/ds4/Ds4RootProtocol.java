@@ -14,6 +14,8 @@ final class Ds4RootProtocol {
     static final byte CAPTURING = 1;
     /** The DS4 is there, but another program holds it. */
     static final byte BUSY = 2;
+    /** Taking the DS4 exclusively was refused (EVIOCGRAB); the reader is ending. */
+    static final byte GRAB_FAILED = 3;
 
     private static final byte[] MAGIC = {0, 'J', 'C', 'D', '4', 1};
 

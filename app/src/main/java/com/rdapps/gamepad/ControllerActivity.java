@@ -216,7 +216,7 @@ public class ControllerActivity extends AppCompatActivity {
             feedback.setText("DS4 feedback / report rate");
             feedback.setOnClickListener(v -> new androidx.appcompat.app.AlertDialog.Builder(this)
                     .setTitle("DualShock 4 diagnostics")
-                    .setItems(new String[]{"Test vibration","LED blue","LED red","LED green","15 reports/s","30 reports/s","60 reports/s","Calibrate stationary gyroscope"},(d,i)-> {
+                    .setItems(new String[]{"Test vibration","LED blue","LED red","LED green","15 reports/s","30 reports/s","60 reports/s","Calibrate stationary gyroscope","Root/background diagnostics"},(d,i)-> {
                         if(nativeDs4==null || ds4Stopped) return;
                         if(i==0) new android.os.Handler(getMainLooper()).postDelayed(() -> { if(nativeDs4!=null && !ds4Stopped) ds4Feedback().rumble(180,120); },400);
                         else if(i<4) {
@@ -228,6 +228,8 @@ public class ControllerActivity extends AppCompatActivity {
                                 if(nativeDs4!=null && !ds4Stopped)ds4Feedback().calibrateGyro(message->
                                         android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_LONG).show());
                             },500);
+                        } else if(i==8) {
+                            showDs4Diagnostics();
                         } else if(bluetoothControllerService!=null) {
                             bluetoothControllerService.setDs4PacketRate(new int[]{15,30,60}[i-4]);
                         }
@@ -266,6 +268,56 @@ public class ControllerActivity extends AppCompatActivity {
         transaction.commit();
 
         askingDiscoverable = false;
+    }
+
+    private void showDs4Diagnostics() {
+        new Thread(() -> {
+            StringBuilder text = new StringBuilder();
+            text.append("Status: ")
+                    .append(ds4Status == null ? "?" : ds4Status.getText()).append('\n');
+            text.append("su -c id: ").append(rootId()).append('\n');
+            text.append("/dev/btlinkmode: ").append(readDiagnostic("/dev/btlinkmode"))
+                    .append('\n');
+            text.append("/dev/btaddr: ").append(readDiagnostic("/dev/btaddr"));
+            android.util.Log.i("JCD-NativeDs4", "Diagnostics:\n" + text);
+            runOnUiThread(() -> new androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle("Background diagnostics")
+                    .setMessage(text.toString())
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show());
+        }, "jcd-diagnostics").start();
+    }
+
+    private static String rootId() {
+        Process process = null;
+        try {
+            process = new ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start();
+            if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                return "timed out (root prompt not answered?)";
+            }
+            String text = new String(process.getInputStream().readAllBytes(),
+                    java.nio.charset.StandardCharsets.UTF_8).trim();
+            int newline = text.indexOf('\n');
+            return newline >= 0 ? text.substring(0, newline).trim() : text;
+        } catch (Exception e) {
+            return "failed: " + e;
+        } finally {
+            if (process != null) {
+                process.destroy();
+            }
+        }
+    }
+
+    private static String readDiagnostic(String path) {
+        try {
+            String text = new String(java.nio.file.Files.readAllBytes(
+                    java.nio.file.Paths.get(path)), java.nio.charset.StandardCharsets.UTF_8)
+                    .trim();
+            int newline = text.indexOf('\n');
+            return newline >= 0 ? text.substring(0, newline).trim() : text;
+        } catch (Exception e) {
+            return "unreadable: " + e;
+        }
     }
 
     private void toggleDs4Background() {

@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -62,6 +63,7 @@ public final class Ds4RootReader {
 
     private final File devices;
     private final File classes;
+    private final File procDevices;
     private final String address;
     private final OutputStream out;
     private final List<Node> nodes = new ArrayList<>();
@@ -69,6 +71,7 @@ public final class Ds4RootReader {
             ByteBuffer.allocate(64 * EVENT_SIZE).order(ByteOrder.nativeOrder());
 
     private EvdevDs4State state;
+    private String grabFailure;
     private int lateScans;
     private byte status = -1;
     private boolean pending;
@@ -76,8 +79,14 @@ public final class Ds4RootReader {
     private long sentAt;
 
     Ds4RootReader(File devices, File classes, String address, OutputStream out) {
+        this(devices, classes, new File("/proc/bus/input/devices"), address, out);
+    }
+
+    Ds4RootReader(File devices, File classes, File procDevices, String address,
+            OutputStream out) {
         this.devices = devices;
         this.classes = classes;
+        this.procDevices = procDevices;
         this.address = address;
         this.out = out;
     }
@@ -85,7 +94,8 @@ public final class Ds4RootReader {
     /** Entry point for app_process. The only argument is the Bluetooth address of the DS4. */
     public static void main(String[] args) {
         try (OutputStream out = new FileOutputStream(FileDescriptor.out)) {
-            new Ds4RootReader(new File("/dev/input"), new File("/sys/class/input"), args[0], out)
+            new Ds4RootReader(new File("/dev/input"), new File("/sys/class/input"),
+                    new File("/proc/bus/input/devices"), args[0], out)
                     .run(FileDescriptor.in);
         } catch (IOException | ErrnoException | RuntimeException e) {
             // Ending also closes the nodes, which gives the DS4 back to Android.
@@ -211,10 +221,24 @@ public final class Ds4RootReader {
                         + " driver=" + node.driver + " exactMatch=" + node.exactMatch);
             } catch (ErrnoException e) {
                 if (node.gamepad) {
+                    if (e.errno == OsConstants.EBUSY) {
+                        return false;
+                    }
+                    grabFailure = node.name + ": " + e;
+                    Log.w(TAG, "Root reader cannot grab " + node.name, e);
                     return false;
                 }
                 close(node);
                 nodes.remove(node);
+            } catch (RuntimeException e) {
+                if (!node.gamepad) {
+                    close(node);
+                    nodes.remove(node);
+                    continue;
+                }
+                grabFailure = node.name + ": " + e;
+                Log.w(TAG, "Root reader cannot grab " + node.name, e);
+                return false;
             }
         }
         if (!capturing()) {
@@ -257,7 +281,67 @@ public final class Ds4RootReader {
                 }
             }
         }
+        if (!exact && found.stream().noneMatch(node -> node.gamepad)) {
+            // Some kernels/SELinux policies deny the sysfs attributes above even
+            // to root; /proc/bus/input/devices carries the same names and keys.
+            for (Node node : findInProc()) {
+                boolean present = false;
+                for (Node candidate : found) {
+                    present |= candidate.name.equals(node.name);
+                }
+                if (!present) {
+                    found.add(node);
+                }
+            }
+        }
         return found;
+    }
+
+    private List<Node> findInProc() {
+        List<Node> found = new ArrayList<>();
+        String event = null;
+        String name = "";
+        String keys = "";
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new FileInputStream(procDevices), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.isEmpty()) {
+                    addProcCandidate(found, event, name, keys);
+                    event = null;
+                    name = "";
+                    keys = "";
+                } else if (line.startsWith("N: Name=")) {
+                    name = line.substring("N: Name=".length()).replace("\"", "").trim();
+                } else if (line.startsWith("H: Handlers=")) {
+                    for (String handler : line.substring("H: Handlers=".length()).split("\\s+")) {
+                        if (handler.startsWith("event")) {
+                            event = handler;
+                        }
+                    }
+                } else if (line.startsWith("B: KEY=")) {
+                    keys = line.substring("B: KEY=".length());
+                }
+            }
+            addProcCandidate(found, event, name, keys);
+        } catch (IOException e) {
+            // No fallback available either; the caller stays in WAITING.
+        }
+        return found;
+    }
+
+    private static void addProcCandidate(List<Node> found, String event, String name,
+            String keys) {
+        if (event == null || name.endsWith("Motion Sensors")
+                || !(name.startsWith("Wireless Controller") || name.contains("Sony"))) {
+            return;
+        }
+        boolean gamepad = EvdevDs4State.hasCapability(keys, EvdevDs4State.BTN_SOUTH);
+        if (!gamepad && !EvdevDs4State.hasCapability(keys, BTN_TOUCH)) {
+            return;
+        }
+        found.add(new Node(event, gamepad,
+                EvdevDs4State.hasCapability(keys, EvdevDs4State.BTN_THUMBR), false));
     }
 
     /** Returns null unless this is the gamepad or the touchpad of a Sony controller. */
@@ -299,16 +383,50 @@ public final class Ds4RootReader {
      * not null. It is hidden from apps, but app_process does not enforce that list.
      */
     private static void grab(FileDescriptor fd) throws ErrnoException {
+        IllegalStateException failure = null;
+        for (boolean threeArgs : new boolean[]{false, true}) {
+            try {
+                Method method = threeArgs
+                        ? Os.class.getMethod("ioctlInt", FileDescriptor.class, int.class,
+                                int.class)
+                        : Os.class.getMethod("ioctlInt", FileDescriptor.class, int.class);
+                if (grabWith(method, fd, threeArgs)) {
+                    return;
+                }
+            } catch (NoSuchMethodException e) {
+                failure = new IllegalStateException("ioctlInt not found", e);
+            }
+        }
         try {
-            Os.class.getMethod("ioctlInt", FileDescriptor.class, int.class)
-                    .invoke(null, fd, EVIOCGRAB);
+            Method declared = Os.class.getDeclaredMethod("ioctlInt", FileDescriptor.class,
+                    int.class);
+            declared.setAccessible(true);
+            if (!grabWith(declared, fd, false)) {
+                throw new IllegalStateException("exclusive input call refused");
+            }
+            return;
+        } catch (NoSuchMethodException | RuntimeException e) {
+            throw new IllegalStateException("exclusive input not available on this Android",
+                    failure != null ? failure : e);
+        }
+    }
+
+    private static boolean grabWith(Method method, FileDescriptor fd, boolean threeArgs)
+            throws ErrnoException {
+        try {
+            if (threeArgs) {
+                method.invoke(null, fd, EVIOCGRAB, 1);
+            } else {
+                method.invoke(null, fd, EVIOCGRAB);
+            }
+            return true;
         } catch (InvocationTargetException e) {
             if (e.getCause() instanceof ErrnoException) {
                 throw (ErrnoException) e.getCause();
             }
-            throw new IllegalStateException(e.getCause());
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("exclusive input not available on this Android", e);
+            return false;
+        } catch (IllegalAccessException | IllegalArgumentException e) {
+            return false;
         }
     }
 
