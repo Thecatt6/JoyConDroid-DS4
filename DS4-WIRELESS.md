@@ -112,6 +112,26 @@ Bluetooth library and the guard cannot run; lowering the report rate to
 The reader was tested with synthetic events over pipes, not yet on a
 phone. Logs: `adb logcat -s JCD-NativeDs4 JCD-DS4-IO`.
 
+## Collecting logs on the phone (Termux / LogFox, no PC)
+
+`tools/collect-ds4-logs.sh` gathers everything used to diagnose the DS4
+link (app tags `JCD-NativeDs4`, `JCD-DS4-IO`, `JCD-DS4-BOOT`,
+`BluetoothControllerService`, the Android Bluetooth/HID keyword scan,
+`dumpsys input`, `getevent -lp`, the patch module status and
+`/dev/btlinkmode`/`/dev/btaddr`) into one text file:
+
+```sh
+# in Termux, as root:
+tsu
+sh /data/data/com.termux/files/home/collect-ds4-logs.sh watch   # clear, reproduce for 60 s, collect
+# or, right after the fault happened:
+sh /data/data/com.termux/files/home/collect-ds4-logs.sh
+```
+
+LogFox works too: allow root, filter by tag `JCD-NativeDs4`, reproduce the
+fault, then save/share the log. With the logs, note the exact time of the
+fault, whether background input was on, and whether the Switch was connected.
+
 ## DS4 disconnects and cannot reconnect to the phone
 
 This is what stock Android does when the v4 overlay is **not** loaded:
