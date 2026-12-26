@@ -177,6 +177,18 @@ the sticky service restarted (the saved DS4 session is restored now, instead
 of silently losing DS4 mode). Automatic HID Host reconnect requests while the
 DS4 screen captures no longer stop after three tries.
 
+Excessive input delay has its own suspects. First check the rate actually
+in use: "Root/background diagnostics" shows `Reports/s`, and 15/s alone adds
+up to 66 ms of quantization (set it back to 60 in the same menu). The
+link-mode guard now only holds reports around transitions to/from Sniff,
+and suspends itself when the published mode flaps — `/dev/btlinkmode`
+carries no link handle, so DS4 link changes look like Switch ones; each hold
+is logged as "Skipping report, link mode unsettled", so `grep -c` on the
+collected log counts them. In background mode, reports are absolute state:
+only the newest queued report is applied, so a busy main thread cannot build
+up a replay backlog. If the delay is also present in the foreground with the
+rate at 60/s and few skipped reports, capture logs during play and compare.
+
 Resume itself sends no Bluetooth disconnect. If its "Press PS or connect the
 paired DS4" message appears, the DS4 was already gone before the tap. If the
 DS4 was still connected and drops only at the tap, the cause is a different

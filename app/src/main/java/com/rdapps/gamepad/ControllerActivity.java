@@ -275,6 +275,8 @@ public class ControllerActivity extends AppCompatActivity {
             StringBuilder text = new StringBuilder();
             text.append("Status: ")
                     .append(ds4Status == null ? "?" : ds4Status.getText()).append('\n');
+            text.append("Reports/s: ").append(bluetoothControllerService == null
+                    ? "?" : bluetoothControllerService.getDs4PacketRate()).append('\n');
             text.append("su -c id: ").append(rootId()).append('\n');
             text.append("/dev/btlinkmode: ").append(readDiagnostic("/dev/btlinkmode"))
                     .append('\n');

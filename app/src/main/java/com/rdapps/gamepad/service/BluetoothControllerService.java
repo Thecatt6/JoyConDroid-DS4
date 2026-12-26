@@ -106,6 +106,9 @@ public class BluetoothControllerService extends Service implements BluetoothProf
     public void setDs4PacketRate(int rate) {
         if(switchController!=null && switchController.isDs4Mode()) switchController.setDs4PacketRate(rate);
     }
+    public int getDs4PacketRate() {
+        return switchController != null ? switchController.getDs4PacketRate() : 60;
+    }
     private long ds4Accepted, ds4Dropped, ds4LastInputLog;
     private int ds4LastButtons=-1;
     private boolean ds4LastAccepted;

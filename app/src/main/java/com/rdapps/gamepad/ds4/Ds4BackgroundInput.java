@@ -46,6 +46,8 @@ public final class Ds4BackgroundInput
     private State state = State.STARTING;
     private String error;
     private Ds4Report last = Ds4Report.neutral();
+    private volatile Ds4Report pendingReport;
+    private volatile boolean reportQueued;
     private Integer color;
     private long startedAt;
     private boolean closed;
@@ -114,10 +116,21 @@ public final class Ds4BackgroundInput
 
         @Override
         public void onReport(Ds4Report report) {
-            post(() -> {
-                last = report;
-                publish();
-            });
+            // Reports are absolute state, so only the newest one matters. One
+            // queued runnable at a time: a backlog behind a busy main thread
+            // would otherwise replay stale stick positions with growing delay.
+            pendingReport = report;
+            if (!reportQueued) {
+                reportQueued = true;
+                handler.post(() -> {
+                    reportQueued = false;
+                    Ds4Report latest = pendingReport;
+                    if (latest != null && !closed && state == State.CAPTURING) {
+                        last = latest;
+                        publish();
+                    }
+                });
+            }
         }
 
         @Override
