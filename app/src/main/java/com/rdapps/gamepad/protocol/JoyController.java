@@ -59,6 +59,7 @@ public class JoyController extends AbstractDevice {
         ds4PacketRate=Math.max(15,Math.min(60,rate));
         android.util.Log.i("JCD-NativeDs4","Full report rate="+ds4PacketRate);
     }
+    public int getDs4PacketRate() { return ds4PacketRate; }
     private volatile com.rdapps.gamepad.ds4.Ds4Report ds4Report;
     public ButtonState getButtonState() { ButtonState snapshot = ds4State; return snapshot != null ? snapshot : buttonState; }
     public com.rdapps.gamepad.ds4.Ds4Report getDs4Report() { return ds4Report; }
@@ -140,16 +141,26 @@ public class JoyController extends AbstractDevice {
      * host-side HCI capture, 2026-08-20). JoyConDroidCompanion's Mode-Change
      * hook can't see the renegotiation *start* (no hook on the outbound Sniff
      * Mode command), only its *result* — so whenever the observed link mode
-     * changes, treat the following LINK_MODE_QUIET_MS as unsafe to send in,
-     * on the assumption a fresh renegotiation may still be settling. Falls
+     * changes to or from Sniff, treat the following LINK_MODE_QUIET_MS as
+     * unsafe to send in, on the assumption a fresh renegotiation may still be
+     * settling. The published mode carries no link handle, so changes of the
+     * DS4's own link look identical to the Switch's; if transitions flap,
+     * gating suspends itself for a while instead of stalling every report.
+     * Falls
      * back to sending unconditionally when getBluetoothLinkMode() reports
      * LINK_MODE_UNKNOWN (module not installed, or no hook target found on
      * this device) — see WAIT_BEFORE_HANDSHAKE_MS in JoyControllerConfig for
      * that fallback path's own mitigation.
      */
     private static final long LINK_MODE_QUIET_MS = 75;
+    private static final long LINK_MODE_WINDOW_MS = 1000;
+    private static final int LINK_MODE_MAX_EPISODES = 4;
+    private static final long LINK_MODE_SUSPEND_MS = 2000;
     private volatile BluetoothCompanion.LinkMode lastLinkMode = null;
-    private volatile long lastLinkModeChangeAtNanos = 0;
+    private volatile long linkQuietUntilNanos = 0;
+    private volatile long linkGateSuspendedUntilNanos = 0;
+    private int linkGateEpisodes;
+    private long linkGateWindowStartNanos;
 
     JoyController(
             Context context,
@@ -370,16 +381,46 @@ public class JoyController extends AbstractDevice {
     private boolean isLinkModeUnsettled() {
         BluetoothCompanion.LinkMode mode = BluetoothCompanion.getBluetoothLinkMode();
         if (mode == BluetoothCompanion.LinkMode.UNKNOWN) {
+            lastLinkMode = null;
             return false;
         }
         long now = System.nanoTime();
-        if (mode != lastLinkMode) {
-            boolean firstRead = lastLinkMode == null;
-            lastLinkMode = mode;
-            lastLinkModeChangeAtNanos = now;
-            return !firstRead;
+        synchronized (this) {
+            if (mode != lastLinkMode) {
+                BluetoothCompanion.LinkMode previous = lastLinkMode;
+                lastLinkMode = mode;
+                if (previous == null
+                        || (previous != BluetoothCompanion.LinkMode.SNIFF
+                                && mode != BluetoothCompanion.LinkMode.SNIFF)) {
+                    // First observation, or a change that cannot be a Sniff
+                    // renegotiation: nothing to protect, and no quiet window.
+                    return false;
+                }
+                if (now < linkGateSuspendedUntilNanos) {
+                    return false;
+                }
+                if (linkGateWindowStartNanos == 0
+                        || TimeUnit.NANOSECONDS.toMillis(now - linkGateWindowStartNanos)
+                                > LINK_MODE_WINDOW_MS) {
+                    linkGateWindowStartNanos = now;
+                    linkGateEpisodes = 0;
+                }
+                if (++linkGateEpisodes > LINK_MODE_MAX_EPISODES) {
+                    // The mode is flapping (often the DS4 link, whose changes
+                    // are published through the same handle-less file). Holding
+                    // every report then feels like seconds of input delay, so
+                    // send again and accept the renegotiation risk for a while.
+                    linkGateSuspendedUntilNanos = now
+                            + TimeUnit.MILLISECONDS.toNanos(LINK_MODE_SUSPEND_MS);
+                    linkQuietUntilNanos = 0;
+                    log(TAG, "Link-mode gating suspended: mode is flapping");
+                    return false;
+                }
+                linkQuietUntilNanos = now + TimeUnit.MILLISECONDS.toNanos(LINK_MODE_QUIET_MS);
+                return true;
+            }
+            return now < linkQuietUntilNanos;
         }
-        return TimeUnit.NANOSECONDS.toMillis(now - lastLinkModeChangeAtNanos) < LINK_MODE_QUIET_MS;
     }
 
     private volatile boolean simulatorTrace;

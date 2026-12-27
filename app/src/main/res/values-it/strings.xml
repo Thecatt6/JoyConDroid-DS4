@@ -81,4 +81,12 @@
     <string name="device_name">Device Name</string>
     <string name="close">Close</string>
     <string name="missingPermission">Missing permission: %s</string>
+    <string name="ds4_background_on">In background e a schermo spento: ATTIVO</string>
+    <string name="ds4_background_off">In background e a schermo spento: NON ATTIVO</string>
+    <string name="ds4_background_starting">DS4: avvio della modalità in background…</string>
+    <string name="ds4_background_active">DS4: modalità in background attiva, puoi uscire dall\'app o spegnere lo schermo</string>
+    <string name="ds4_background_waiting">DS4: modalità in background pronta, premi PS sul controller</string>
+    <string name="ds4_background_busy">DS4: un altro programma sta usando il controller in esclusiva</string>
+    <string name="ds4_background_no_root">Modalità in background disattivata: serve il root. Autorizza JoyConDroid in KernelSU &gt; Superuser, poi riattivala.</string>
+    <string name="ds4_background_failed">Modalità in background disattivata: %1$s</string>
 </resources>

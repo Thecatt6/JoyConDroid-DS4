@@ -12,7 +12,8 @@ import android.view.MotionEvent;
 import java.util.function.Consumer;
 
 /** Foreground Android HID Host bridge, tested architecture in HID Probe v3 + patch v4. */
-public final class NativeDs4Input implements InputManager.InputDeviceListener, AutoCloseable {
+public final class NativeDs4Input
+        implements InputManager.InputDeviceListener, Ds4Feedback, AutoCloseable {
     private final InputManager manager;
     private final Consumer<Ds4Report> sink;
     private final NativeDs4State state=new NativeDs4State();
@@ -28,11 +29,11 @@ public final class NativeDs4Input implements InputManager.InputDeviceListener, A
         peripherals.attach(capture() && source!=-1 ? manager.getInputDevice(source) : null);
         reconnect.missing(capture() && source==-1);
     }
-    public void calibrateGyro(Consumer<String> result) {
+    @Override public void calibrateGyro(Consumer<String> result) {
         if(capture())peripherals.calibrate(result);else result.accept("Controller capture inactive");
     }
-    public void rumble(int left,int right) { if(capture()) peripherals.rumble(left,right); }
-    public void color(int rgb) { if(capture()) peripherals.color(rgb); }
+    @Override public void rumble(int left,int right) { if(capture()) peripherals.rumble(left,right); }
+    @Override public void color(int rgb) { if(capture()) peripherals.color(rgb); }
     public boolean hasSource() { select(); return source!=-1; }
     public void retryConnection() { reconnect.manualRetry(); }
     public boolean touch(MotionEvent e) {
@@ -101,17 +102,29 @@ public final class NativeDs4Input implements InputManager.InputDeviceListener, A
                 || device.getName().equalsIgnoreCase("Wireless Controller Touchpad"));
     }
 
+    /** Returns the ID of the connected DS4's gamepad device, or -1. */
+    static int find(InputManager manager) {
+        int found = -1;
+        int best = -1;
+        for (int id : manager.getInputDeviceIds()) {
+            InputDevice device = manager.getInputDevice(id);
+            if (!eligible(device)) {
+                continue;
+            }
+            int score = (device.getName().equalsIgnoreCase("Wireless Controller") ? 4 : 0)
+                    + ((device.getSources() & InputDevice.SOURCE_JOYSTICK)
+                            == InputDevice.SOURCE_JOYSTICK ? 2 : 0);
+            if (score > best) {
+                best = score;
+                found = id;
+            }
+        }
+        return found;
+    }
+
     private void select() {
         if (source!=-1 && eligible(manager.getInputDevice(source))) return;
-        source=-1;
-        int best=-1;
-        for (int id:manager.getInputDeviceIds()) {
-            InputDevice device=manager.getInputDevice(id);
-            if (!eligible(device)) continue;
-            int score=(device.getName().equalsIgnoreCase("Wireless Controller")?4:0)
-                    + ((device.getSources()&InputDevice.SOURCE_JOYSTICK)==InputDevice.SOURCE_JOYSTICK?2:0);
-            if (score>best) { best=score; source=id; }
-        }
+        source=find(manager);
         if (source!=-1) Log.i(TAG,"Input selected: "+describe(manager.getInputDevice(source)));
         refreshPeripherals();
     }

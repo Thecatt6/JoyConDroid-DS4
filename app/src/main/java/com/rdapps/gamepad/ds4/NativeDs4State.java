@@ -57,7 +57,7 @@ final class NativeDs4State {
         hx=direction(hatX); hy=direction(hatY); l2=trigger(left); r2=trigger(right);
     }
 
-    private static int hat(int x,int y) {
+    static int hat(int x,int y) {
         if (y<0) return x<0 ? 7 : x>0 ? 1 : 0;
         if (y>0) return x<0 ? 5 : x>0 ? 3 : 4;
         return x<0 ? 6 : x>0 ? 2 : 8;
