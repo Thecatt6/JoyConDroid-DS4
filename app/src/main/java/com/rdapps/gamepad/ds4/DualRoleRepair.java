@@ -5,6 +5,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Asks the A53 root module to put the dual-role patch back. The module restarts Bluetooth,
@@ -39,19 +40,28 @@ public final class DualRoleRepair {
         }
         try {
             process.getOutputStream().close();
+            // Drain concurrently: reading only after waitFor deadlocks once the
+            // script fills the pipe buffer (64 KiB) while still running.
+            AtomicReference<String> lastLine = new AtomicReference<>("");
+            Thread drain = new Thread(() -> {
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(process.getInputStream()))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        if (!line.trim().isEmpty()) {
+                            lastLine.set(line.trim());
+                        }
+                    }
+                } catch (IOException ignored) {
+                    // Process ended; the exit code below decides the result.
+                }
+            }, "jcd-repair-output");
+            drain.start();
             if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
                 return "patch module did not answer";
             }
-            String last = "";
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (!line.trim().isEmpty()) {
-                        last = line.trim();
-                    }
-                }
-            }
+            drain.join(2000);
+            String last = lastLine.get();
             if (process.exitValue() == 0) {
                 return null;
             }

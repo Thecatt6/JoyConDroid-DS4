@@ -93,8 +93,14 @@ public final class Ds4BackgroundInput
     private void startReader() {
         startedAt = SystemClock.elapsedRealtime();
         handler.postDelayed(startTimeout, START_TIMEOUT_MS);
-        Ds4RootClient next = new Ds4RootClient(new ReaderListener(),
-                Ds4RootClient.command(apk, address));
+        Ds4RootClient next;
+        try {
+            next = new Ds4RootClient(new ReaderListener(), Ds4RootClient.command(apk, address));
+        } catch (RuntimeException e) {
+            // An unexpected address or APK path must fail the mode, not the app.
+            fail("unexpected controller address or app path");
+            return;
+        }
         client = next;
         next.start();
     }
@@ -171,9 +177,12 @@ public final class Ds4BackgroundInput
     }
 
     private void fail(String reason) {
+        handler.removeCallbacks(startTimeout);
         Log.w(TAG, "Background input failed: " + reason);
         error = Ds4RootClient.NO_ROOT.equals(reason) ? null : reason;
-        client.close();
+        if (client != null) {
+            client.close();
+        }
         setState(State.FAILED);
     }
 

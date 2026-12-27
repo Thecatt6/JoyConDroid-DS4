@@ -80,7 +80,8 @@ screen off" button on the DS4 screen therefore reads the controller another way:
   screen off is not verified.
 - A partial wake lock keeps the CPU on for the whole DS4 session while
   background input is on, including while the DS4 is still connecting.
-  This uses battery: tap the notification to disconnect when done.
+  This uses battery: use "Stop DS4" on the DS4 screen to disconnect when done
+  (the notification channel is silent by design and may not be tappable).
 
 The reader ends, and Android gets the DS4 back, when the button is turned off,
 on "Stop DS4", and when the service or the app process ends. If root is refused

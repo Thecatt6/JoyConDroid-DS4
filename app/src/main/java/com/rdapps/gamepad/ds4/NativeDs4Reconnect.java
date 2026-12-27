@@ -25,7 +25,6 @@ final class NativeDs4Reconnect implements AutoCloseable {
     private BluetoothProfile host;
     private boolean requesting;
     private boolean wanted;
-    private boolean blocked;
     private boolean closed;
     private int attempts;
 
@@ -51,7 +50,6 @@ final class NativeDs4Reconnect implements AutoCloseable {
 
     void manualRetry() {
         attempts = 0;
-        blocked = false;
         if (wanted && !closed) {
             handler.removeCallbacks(retry);
             handler.post(retry);
@@ -61,7 +59,7 @@ final class NativeDs4Reconnect implements AutoCloseable {
     private final Runnable retry = new Runnable() {
         @Override
         public void run() {
-            if (!wanted || closed || blocked || adapter == null) {
+            if (!wanted || closed || adapter == null) {
                 return;
             }
             try {
@@ -126,9 +124,11 @@ final class NativeDs4Reconnect implements AutoCloseable {
                 // must not end reconnection until the screen is closed.
                 handler.postDelayed(this, SLOW_RETRY_MS);
             } catch (Exception e) {
-                blocked = true;
                 Log.i(TAG, "Automatic HID Host connect unavailable; use PS / Bluetooth settings: "
                         + e);
+                // Transient failures (stack busy, profile restarting) must not end
+                // reconnection for the whole session.
+                handler.postDelayed(this, SLOW_RETRY_MS);
             }
         }
     };
